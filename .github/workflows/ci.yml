@@ -70,7 +70,7 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Smoke test
         run: |
-          docker run -d --name w -p 8787:8787 wattle:ci
+          docker run -d --name wattle-smoke -p 8787:8787 wattle:ci
           for i in $(seq 1 30); do curl -sf localhost:8787/healthz && break; sleep 1; done
           curl -sf localhost:8787/.well-known/oauth-protected-resource/mcp | grep -q '"resource"'
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8787/mcp -H 'content-type: application/json' -d '{}')" = "401"
