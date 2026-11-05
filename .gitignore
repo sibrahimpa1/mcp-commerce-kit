@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-ui/
+dist-host/
+data/
+*.db
+*.db-*
+.env
+.DS_Store
+coverage/
+*.tsbuildinfo

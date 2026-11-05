@@ -1,0 +1,136 @@
+import { randomUUID } from "node:crypto";
+import { nowIso, type DB } from "./db.js";
+import { PLANS, TRIAL_DAYS, TRIAL_PLAN, type PlanId } from "./billing/plans.js";
+
+export interface Account {
+  id: string;
+  email: string;
+  business_name: string | null;
+  plan: PlanId;
+  status: "free" | "trialing" | "active" | "past_due" | "canceled";
+  region: string;
+  channel: "marketplace" | "direct" | "partner";
+  partner_id: string | null;
+  stripe_customer_id: string | null;
+  stripe_subscription_id: string | null;
+  trial_ends_at: string | null;
+  period_start: string;
+  synthetic: number;
+  created_at: string;
+}
+
+export type FunnelEvent =
+  | "installed"
+  | "first_call"
+  | "activated"
+  | "upgrade_prompt"
+  | "trial_started"
+  | "checkout_started"
+  | "converted"
+  | "churned";
+
+export function getAccount(db: DB, id: string): Account | undefined {
+  return db.prepare("SELECT * FROM accounts WHERE id = ?").get(id) as Account | undefined;
+}
+
+export function findAccountByEmail(db: DB, email: string): Account | undefined {
+  return db.prepare("SELECT * FROM accounts WHERE email = ? AND synthetic = 0").get(email.toLowerCase()) as
+    | Account
+    | undefined;
+}
+
+export function createAccount(
+  db: DB,
+  a: { email: string; businessName?: string; region?: string; channel?: Account["channel"]; partnerId?: string },
+): Account {
+  const id = `acct_${randomUUID().slice(0, 12)}`;
+  const ts = nowIso();
+  db.prepare(
+    `INSERT INTO accounts (id, email, business_name, region, channel, partner_id, period_start, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, a.email.toLowerCase(), a.businessName ?? null, a.region ?? "AU", a.channel ?? "marketplace", a.partnerId ?? null, ts, ts);
+  return getAccount(db, id)!;
+}
+
+export function trackFunnel(db: DB, accountId: string, type: FunnelEvent, meta?: Record<string, unknown>, at = nowIso()) {
+  db.prepare("INSERT OR IGNORE INTO funnel_events (account_id, type, meta, created_at) VALUES (?, ?, ?, ?)").run(
+    accountId,
+    type,
+    meta ? JSON.stringify(meta) : null,
+    at,
+  );
+}
+
+export function hasFunnelEvent(db: DB, accountId: string, type: FunnelEvent): boolean {
+  return !!db.prepare("SELECT 1 FROM funnel_events WHERE account_id = ? AND type = ?").get(accountId, type);
+}
+
+/**
+ * The plan whose entitlements apply right now. A trial grants Pro until it
+ * ends; a failed payment keeps the paid plan during a 7-day grace period so a
+ * card problem never breaks the user's conversation mid-task.
+ */
+export function effectivePlan(acct: Account, now = new Date()): PlanId {
+  if (acct.status === "trialing") {
+    return acct.trial_ends_at && new Date(acct.trial_ends_at) > now ? TRIAL_PLAN : "free";
+  }
+  if (acct.status === "active") return acct.plan;
+  if (acct.status === "past_due") {
+    const graceEnds = new Date(acct.period_start);
+    graceEnds.setUTCDate(graceEnds.getUTCDate() + 7);
+    return now < graceEnds ? acct.plan : "free";
+  }
+  return "free";
+}
+
+export function monthKey(d = new Date()) {
+  return d.toISOString().slice(0, 7);
+}
+
+export function callsThisMonth(db: DB, accountId: string, now = new Date()): number {
+  const row = db
+    .prepare("SELECT COUNT(*) AS n FROM usage_events WHERE account_id = ? AND outcome = 'ok' AND substr(created_at,1,7) = ?")
+    .get(accountId, monthKey(now)) as { n: number };
+  return row.n;
+}
+
+export function startTrial(db: DB, accountId: string): Account {
+  const ends = new Date();
+  ends.setUTCDate(ends.getUTCDate() + TRIAL_DAYS);
+  db.prepare("UPDATE accounts SET status = 'trialing', plan = ?, trial_ends_at = ? WHERE id = ?").run(
+    TRIAL_PLAN,
+    ends.toISOString(),
+    accountId,
+  );
+  trackFunnel(db, accountId, "trial_started", { plan: TRIAL_PLAN, days: TRIAL_DAYS });
+  return getAccount(db, accountId)!;
+}
+
+export function setPlan(
+  db: DB,
+  accountId: string,
+  plan: PlanId,
+  status: Account["status"],
+  stripe?: { customerId?: string | null; subscriptionId?: string | null },
+) {
+  db.prepare(
+    `UPDATE accounts SET plan = ?, status = ?,
+       stripe_customer_id = COALESCE(?, stripe_customer_id),
+       stripe_subscription_id = COALESCE(?, stripe_subscription_id),
+       period_start = CASE WHEN ? IN ('active','past_due') AND status != ? THEN ? ELSE period_start END
+     WHERE id = ?`,
+  ).run(plan, status, stripe?.customerId ?? null, stripe?.subscriptionId ?? null, status, status, nowIso(), accountId);
+}
+
+export function planSummary(acct: Account, used: number) {
+  const plan = PLANS[effectivePlan(acct)];
+  return {
+    plan: plan.id,
+    planName: plan.name,
+    status: acct.status,
+    trialEndsAt: acct.status === "trialing" ? acct.trial_ends_at : null,
+    callsUsed: used,
+    callsIncluded: plan.includedCalls,
+    hardCap: plan.hardCap,
+  };
+}

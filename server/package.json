@@ -1,0 +1,45 @@
+{
+  "name": "wattle-mcp-server",
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/src/index.js",
+    "build": "npm run build:ui && tsc -p tsconfig.json",
+    "build:ui": "vite build --config ui/vite.config.ts && vite build --config ui/vite.host.config.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "seed": "tsx src/gtm/seedCli.ts",
+    "stripe:setup": "tsx scripts/stripe-setup.ts",
+    "demo": "tsx scripts/demo-client.ts",
+    "screenshots": "tsx scripts/screenshots.ts"
+  },
+  "license": "MIT",
+  "description": "Monetised remote MCP server: AU small-business tools, OAuth 2.1, plan entitlements, Stripe metered billing, partner channel",
+  "dependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@modelcontextprotocol/express": "^2.0.2",
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@modelcontextprotocol/node": "^2.1.2",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "cors": "^2.8.6",
+    "express": "^5.3.0",
+    "stripe": "^23.1.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.6",
+    "playwright-core": "^1.64.1",
+    "tsx": "^4.23.15",
+    "typescript": "~5.9",
+    "vite": "^7.3.7",
+    "vite-plugin-singlefile": "^2.3.4",
+    "vitest": "^3.2.7"
+  },
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  }
+}

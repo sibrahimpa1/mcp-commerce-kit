@@ -1,0 +1,46 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+
+/* Theme tokens. Chrome uses the Wattle brand green; data series use the
+   validated reference categorical palette (slots 1-3, CVD-safe all-pairs).
+   Funnel stages use the ordinal blue ramp (steps 250-650 light, 600-250 dark). */
+:root {
+  color-scheme: light;
+  --bg: #f6f7f4; --surface: #fcfcfb; --surface-2: #f1f3ee; --line: #e3e7e0; --grid: #eceee9;
+  --ink: #0b0b0b; --ink-2: #52514e; --ink-3: #74736d;
+  --brand: #2f6b3f; --brand-ink: #ffffff; --brand-soft: #e5efe7; --accent: #e2a72e;
+  --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a;
+  --seq-1: #86b6ef; --seq-2: #5598e7; --seq-3: #2a78d6; --seq-4: #1c5cab; --seq-5: #104281;
+  --good: #1f7a3f; --bad: #b42318;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #121412; --surface: #1a1a19; --surface-2: #222321; --line: #2e302d; --grid: #262825;
+    --ink: #f0efec; --ink-2: #c3c2b7; --ink-3: #8f8e86;
+    --brand: #5fae73; --brand-ink: #0c1a10; --brand-soft: #1f2d22; --accent: #e2a72e;
+    --s1: #3987e5; --s2: #d95926; --s3: #199e70;
+    --seq-1: #184f95; --seq-2: #1c5cab; --seq-3: #2a78d6; --seq-4: #5598e7; --seq-5: #86b6ef;
+    --good: #6fcf8b; --bad: #f2877d;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #121412; --surface: #1a1a19; --surface-2: #222321; --line: #2e302d; --grid: #262825;
+  --ink: #f0efec; --ink-2: #c3c2b7; --ink-3: #8f8e86;
+  --brand: #5fae73; --brand-ink: #0c1a10; --brand-soft: #1f2d22; --accent: #e2a72e;
+  --s1: #3987e5; --s2: #d95926; --s3: #199e70;
+  --seq-1: #184f95; --seq-2: #1c5cab; --seq-3: #2a78d6; --seq-4: #5598e7; --seq-5: #86b6ef;
+  --good: #6fcf8b; --bad: #f2877d;
+}
+
+html, body { background: var(--bg); color: var(--ink); font-family: "Inter Variable", ui-sans-serif, system-ui, sans-serif; }
+body { margin: 0; -webkit-font-smoothing: antialiased; }
+.num { font-variant-numeric: tabular-nums; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; }
+.muted { color: var(--ink-2); }
+.faint { color: var(--ink-3); }
+input[type="range"] { accent-color: var(--brand); width: 100%; }
+code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.recharts-cartesian-grid line { stroke: var(--grid); }
+.recharts-text { fill: var(--ink-3); font-size: 12px; }

@@ -1,0 +1,27 @@
+# docker compose up --build        → http://localhost:8787 (demo mode, no keys needed)
+# docker compose --profile stripe up --build   → also forwards Stripe TEST webhooks
+services:
+  wattle:
+    build: .
+    ports: ["8787:8787"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8787}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost,127.0.0.1,wattle}
+    volumes:
+      - wattle-data:/data
+
+  # Forwards Stripe test-mode events to the webhook. Needs STRIPE_SECRET_KEY (sk_test_…) in .env;
+  # copy the whsec_… it prints into STRIPE_WEBHOOK_SECRET and restart `wattle`.
+  stripe-cli:
+    profiles: ["stripe"]
+    image: stripe/stripe-cli:latest
+    command: listen --forward-to http://wattle:8787/billing/webhook --events checkout.session.completed,customer.subscription.created,customer.subscription.updated,customer.subscription.deleted,invoice.paid,invoice.payment_failed
+    environment:
+      STRIPE_API_KEY: ${STRIPE_SECRET_KEY:-}
+    depends_on: [wattle]
+
+volumes:
+  wattle-data:

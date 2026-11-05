@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "name": "wattle-business-tools",
+  "displayName": "Wattle Business Tools",
+  "version": "0.1.0",
+  "description": "GST maths, ABN checks, ATO-compliant tax invoices and BAS estimates for Australian small businesses. Remote MCP server with an interactive invoice builder. Free plan included.",
+  "author": {
+    "name": "Senka Ibrahimpašić",
+    "url": "https://github.com/sibrahimpa1"
+  },
+  "homepage": "https://github.com/sibrahimpa1/mcp-commerce-kit#readme",
+  "repository": "https://github.com/sibrahimpa1/mcp-commerce-kit",
+  "license": "MIT",
+  "keywords": [
+    "australia",
+    "gst",
+    "abn",
+    "invoice",
+    "bas",
+    "small-business",
+    "accounting",
+    "mcp-app"
+  ],
+  "userConfig": {
+    "server_url": {
+      "type": "string",
+      "title": "Server URL",
+      "description": "Base URL of the Wattle MCP server. Leave the default for the hosted service; agencies and self-hosters set their own.",
+      "default": "http://localhost:8787"
+    }
+  },
+  "documentationUrl": "https://github.com/sibrahimpa1/mcp-commerce-kit#readme",
+  "supportUrl": "https://github.com/sibrahimpa1/mcp-commerce-kit/issues",
+  "privacyPolicyUrl": "https://github.com/sibrahimpa1/mcp-commerce-kit/blob/main/docs/privacy.md",
+  "termsOfServiceUrl": "https://github.com/sibrahimpa1/mcp-commerce-kit/blob/main/docs/terms.md",
+  "icon": "./assets/icon.svg"
+}

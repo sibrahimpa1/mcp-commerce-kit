@@ -1,0 +1,92 @@
+import express, { type Express } from "express";
+import cors from "cors";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createMcpHandler } from "@modelcontextprotocol/server";
+import { toNodeHandler } from "@modelcontextprotocol/node";
+import {
+  getOAuthProtectedResourceMetadataUrl,
+  hostHeaderValidation,
+  mcpAuthMetadataRouter,
+  requireBearerAuth,
+} from "@modelcontextprotocol/express";
+import type { Config } from "./config.js";
+import type { DB } from "./db.js";
+import { authServerRouter, oauthMetadata, accountFromAuth, SCOPES, WattleTokenVerifier } from "./oauth/authServer.js";
+import { buildMcpServer } from "./mcp/server.js";
+import { billingRouter } from "./billing/routes.js";
+import { createBilling, type BillingProvider } from "./billing/stripe.js";
+import { partnerRouter } from "./partners/partners.js";
+import { gtmRouter } from "./gtm/routes.js";
+
+export interface App {
+  app: Express;
+  billing: BillingProvider;
+}
+
+export function createApp(cfg: Config, db: DB): App {
+  const app = express();
+  app.disable("x-powered-by");
+  app.set("trust proxy", 1);
+
+  // DNS-rebinding protection: only answer for hostnames we serve.
+  const hosts = cfg.allowedHosts ?? [new URL(cfg.publicUrl).hostname, "localhost", "127.0.0.1"];
+  app.use(hostHeaderValidation(hosts));
+
+  const billing = createBilling(cfg, db);
+  const mcpUrl = new URL(cfg.mcpUrl);
+
+  // --- Discovery: RFC 9728 protected resource metadata + RFC 8414 AS metadata.
+  app.use(
+    cors({ origin: true, exposedHeaders: ["WWW-Authenticate", "Mcp-Session-Id", "Mcp-Protocol-Version"] }),
+    mcpAuthMetadataRouter({
+      oauthMetadata: oauthMetadata(cfg),
+      resourceServerUrl: mcpUrl,
+      resourceName: "Wattle Business Tools",
+      scopesSupported: [...SCOPES],
+      serviceDocumentationUrl: new URL(`${cfg.publicUrl}/docs`),
+      dangerouslyAllowInsecureIssuerUrl: cfg.publicUrl.startsWith("http://"),
+    }),
+  );
+
+  app.use(authServerRouter(cfg, db));
+  app.use(billingRouter(cfg, db, billing)); // before any JSON parser: the webhook needs the raw body
+  app.use(partnerRouter(cfg, db));
+  app.use(gtmRouter(cfg, db, billing));
+
+  // --- The MCP endpoint (Streamable HTTP), stateless, one server per request.
+  const handler = createMcpHandler(({ authInfo }) => buildMcpServer(cfg, db, accountFromAuth(db, authInfo)), {
+    onerror: (e) => console.error("[mcp]", e.message),
+  });
+  const node = toNodeHandler(handler);
+  const bearer = requireBearerAuth({
+    verifier: new WattleTokenVerifier(db),
+    requiredScopes: [...SCOPES],
+    resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(mcpUrl),
+    expectedResource: mcpUrl,
+  });
+  app.all(
+    "/mcp",
+    cors({ origin: true, exposedHeaders: ["WWW-Authenticate", "Mcp-Session-Id", "Mcp-Protocol-Version"] }),
+    bearer,
+    express.json({ limit: "1mb" }),
+    (req, res) => void node(req, res, req.body),
+  );
+
+  app.get("/healthz", (_req, res) => res.json({ ok: true, billing: billing.mode }));
+  app.get("/docs", (_req, res) => res.redirect("https://github.com/sibrahimpa1/mcp-commerce-kit#readme"));
+
+  // --- Dev-only reference MCP Apps host (demo mode only): exercises the invoice view locally.
+  const hostDir = join(dirname(fileURLToPath(import.meta.url)), existsSync(join(dirname(fileURLToPath(import.meta.url)), "../dist-host")) ? "../dist-host" : "../../dist-host");
+  if (cfg.demoBilling && existsSync(hostDir)) app.use("/dev/app-host", express.static(hostDir));
+
+  // --- GTM dashboard (static build), when present.
+  const dash = cfg.dashboardDir;
+  if (dash && existsSync(dash)) {
+    // Hashed assets cache for a day; index.html must revalidate so a new build shows up at once.
+    app.use(express.static(dash, { index: "index.html", maxAge: "1d", setHeaders: (res, p) => { if (p.endsWith(".html")) res.setHeader("Cache-Control", "no-cache"); } }));
+    app.get(/^\/(?!mcp|oauth|billing|partner|api|dev|\.well-known).*/, (_req, res) => res.set("Cache-Control", "no-cache").sendFile(join(dash, "index.html")));
+  }
+  return { app, billing };
+}

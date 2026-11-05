@@ -1,0 +1,293 @@
+import { randomUUID } from "node:crypto";
+import { readFileSync, existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
+import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
+import { z } from "zod";
+import type { Config } from "../config.js";
+import { nowIso, type DB } from "../db.js";
+import { callsThisMonth, getAccount, hasFunnelEvent, planSummary, startTrial, effectivePlan, type Account } from "../accounts.js";
+import { metered, maybeActivate, signUpgradeLink, type MeterContext } from "../billing/entitlements.js";
+import { PLANS, TRIAL_DAYS, type PlanId } from "../billing/plans.js";
+import { brandFor } from "../partners/partners.js";
+import { lookupAbn, SYNTHETIC_REGISTER } from "../domain/abn.js";
+import { addGst, extractGst, fmtAud, dollarsToCents } from "../domain/gst.js";
+import { buildInvoice, type Invoice } from "../domain/invoice.js";
+import { estimateBas } from "../domain/bas.js";
+
+export const INVOICE_VIEW_URI = "ui://wattle/invoice-builder.html";
+
+const here = dirname(fileURLToPath(import.meta.url));
+function loadInvoiceView(): string {
+  // Built by `npm run build:ui` into a single self-contained HTML file.
+  for (const p of [join(here, "../../dist-ui/invoice.html"), join(here, "../../../dist-ui/invoice.html")]) {
+    if (existsSync(p)) return readFileSync(p, "utf8");
+  }
+  return `<!doctype html><html><body><p>Invoice view not built. Run <code>npm run build:ui</code>.</p></body></html>`;
+}
+
+const json = (data: unknown, summary: string): CallToolResult => ({
+  content: [{ type: "text", text: summary }],
+  structuredContent: data as Record<string, unknown>,
+});
+
+const LineSchema = z.object({
+  description: z.string().min(1).describe("What was sold"),
+  quantity: z.number().positive().default(1),
+  unitPrice: z.number().nonnegative().describe("Unit price in AUD"),
+  priceIncludesGst: z.boolean().default(false).describe("true if unitPrice already includes GST"),
+  gstFree: z.boolean().default(false).describe("GST-free supply, e.g. basic food or some medical services"),
+});
+
+/**
+ * Build the MCP server for ONE authenticated request. The server is stateless:
+ * account, plan and brand are resolved from the access token every time, so a
+ * plan change from a webhook applies on the very next tool call.
+ */
+export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined): McpServer {
+  const brand = brandFor(db, account);
+  const server = new McpServer(
+    { name: "wattle-business-tools", title: `${brand} Business Tools`, version: "0.1.0", websiteUrl: cfg.publicUrl },
+    {
+      instructions:
+        `${brand} gives Australian small businesses GST maths, ABN checks, tax invoices and BAS estimates. ` +
+        "All amounts are AUD. When a tool result says upgradeRequired, relay the offer briefly and do not retry. " +
+        "Data in this demo is synthetic.",
+    },
+  );
+  if (!account) return server; // auth middleware guarantees an account; defensive only.
+
+  const ctx = (): MeterContext => ({ db, account: getAccount(db, account.id)!, publicUrl: cfg.publicUrl, linkSecret: cfg.linkSecret });
+
+  server.registerTool(
+    "calculate_gst",
+    {
+      title: "Calculate GST",
+      description: "Add 10% GST to a price, or work out the GST inside a GST-inclusive price (1/11th).",
+      inputSchema: z.object({
+        amount: z.number().nonnegative().describe("Amount in AUD"),
+        mode: z.enum(["add", "extract"]).describe("add: amount excludes GST. extract: amount includes GST."),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ amount, mode }) =>
+      metered(ctx(), "calculate_gst", "gst_calculator", () => {
+        const b = mode === "add" ? addGst(dollarsToCents(amount)) : extractGst(dollarsToCents(amount));
+        return json(
+          { ...b, currency: "AUD" },
+          `${fmtAud(b.exclusiveCents)} + GST ${fmtAud(b.gstCents)} = ${fmtAud(b.inclusiveCents)} incl. GST`,
+        );
+      }),
+  );
+
+  server.registerTool(
+    "check_abn",
+    {
+      title: "Check an ABN",
+      description:
+        "Validate an Australian Business Number (checksum) and look it up on the business register: entity name, status and GST registration. Register data in this demo is synthetic.",
+      inputSchema: z.object({ abn: z.string().describe("11-digit ABN, spaces allowed") }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ abn }) =>
+      metered(ctx(), "check_abn", "abn_lookup", () => {
+        const r = lookupAbn(abn);
+        const text = !r.valid
+          ? `Not a valid ABN. ${r.reason}`
+          : r.found
+            ? `ABN ${r.formatted}: ${r.record.entityName} (${r.record.entityType}, ${r.record.state}), ${r.record.status}. ` +
+              (r.record.gstRegistered ? `Registered for GST from ${r.record.gstFrom}.` : "Not registered for GST.")
+            : `ABN ${r.formatted} passes the checksum but isn't in the register.`;
+        return json(r, text);
+      }),
+  );
+
+  server.registerTool(
+    "check_abns_bulk",
+    {
+      title: "Check a supplier list",
+      description: "Validate up to 100 ABNs at once, e.g. a supplier list before paying invoices. Business plan.",
+      inputSchema: z.object({ abns: z.array(z.string()).min(1).max(100) }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ abns }) =>
+      metered(ctx(), "check_abns_bulk", "abn_bulk", () => {
+        const results = abns.map((a) => ({ input: a, ...lookupAbn(a) }));
+        const bad = results.filter((r) => !r.valid).length;
+        return json({ results }, `${abns.length} ABNs checked: ${abns.length - bad} valid, ${bad} invalid.`);
+      }),
+  );
+
+  registerAppTool(
+    server,
+    "create_invoice",
+    {
+      title: "Create a tax invoice",
+      description:
+        "Create an Australian tax invoice with GST per line, checked against ATO tax-invoice rules, and open it in an interactive editor. " +
+        "Free plan invoices are drafts with a watermark; Pro removes it and can finalise and number invoices.",
+      inputSchema: z.object({
+        seller: z.object({ name: z.string(), abn: z.string(), email: z.string().optional() }),
+        buyer: z.object({ name: z.string(), abn: z.string().optional(), email: z.string().optional() }),
+        lines: z.array(LineSchema).min(1).max(50),
+        issueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        dueInDays: z.number().int().min(0).max(120).default(14),
+        notes: z.string().max(500).optional(),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      _meta: { ui: { resourceUri: INVOICE_VIEW_URI } },
+    },
+    async (args) =>
+      metered(ctx(), "create_invoice", "invoice_create", () => {
+        const a = getAccount(db, account.id)!;
+        const plan = PLANS[effectivePlan(a)];
+        const id = `inv_${randomUUID().slice(0, 8)}`;
+        const inv: Invoice = buildInvoice(args, `DRAFT-${id.slice(4)}`);
+        if (!plan.features.includes("invoice_unbranded")) inv.watermark = `Draft · made with ${brand} Free`;
+        db.prepare("INSERT INTO invoices (id, account_id, number, data, created_at) VALUES (?, ?, ?, ?, ?)").run(id, a.id, inv.number, JSON.stringify(inv), nowIso());
+        maybeActivate(db, a.id);
+        const canFinalize = plan.features.includes("invoice_finalize");
+        return json(
+          {
+            invoiceId: id,
+            invoice: inv,
+            plan: plan.id,
+            canFinalize,
+            upgradeUrl: canFinalize ? null : `${cfg.publicUrl}/billing/upgrade?t=${signUpgradeLink(cfg.linkSecret, a.id, "pro")}`,
+            trialAvailable: !canFinalize && !hasFunnelEvent(db, a.id, "trial_started"),
+          },
+          `${inv.title} ${inv.number} for ${inv.buyer.name}: ${fmtAud(inv.totals.inclusiveCents)} incl. GST ${fmtAud(inv.totals.gstCents)}. ` +
+            (inv.compliance.ok ? "Meets ATO tax-invoice requirements." : `Needs attention: ${inv.compliance.issues.join(" ")}`) +
+            (canFinalize ? "" : " This is a watermarked draft (Free plan)."),
+        );
+      }),
+  );
+
+  // Callable from the invoice view ("Finalise" button) and by the model.
+  registerAppTool(
+    server,
+    "finalize_invoice",
+    {
+      title: "Finalise an invoice",
+      description: "Assign the next invoice number and lock a draft invoice so it can be sent. Pro plan.",
+      inputSchema: z.object({ invoiceId: z.string() }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      _meta: { ui: { resourceUri: INVOICE_VIEW_URI, visibility: ["model", "app"] } },
+    },
+    async ({ invoiceId }) =>
+      metered(ctx(), "finalize_invoice", "invoice_finalize", () => {
+        const row = db.prepare("SELECT * FROM invoices WHERE id = ? AND account_id = ?").get(invoiceId, account.id) as
+          | { id: string; data: string; status: string }
+          | undefined;
+        if (!row) return { content: [{ type: "text", text: "Invoice not found." }], isError: true };
+        const inv = JSON.parse(row.data) as Invoice;
+        if (!inv.compliance.ok) {
+          return { content: [{ type: "text", text: `Fix these first: ${inv.compliance.issues.join(" ")}` }], isError: true };
+        }
+        const seq = (db.prepare("SELECT COUNT(*) AS n FROM invoices WHERE account_id = ? AND status = 'final'").get(account.id) as { n: number }).n + 1;
+        inv.number = `INV-${String(seq).padStart(4, "0")}`;
+        delete inv.watermark;
+        db.prepare("UPDATE invoices SET status = 'final', number = ?, data = ? WHERE id = ?").run(inv.number, JSON.stringify(inv), invoiceId);
+        return json({ invoiceId, invoice: inv, plan: effectivePlan(getAccount(db, account.id)!), canFinalize: true, finalized: true }, `Finalised as ${inv.number}.`);
+      }),
+  );
+
+  registerAppResource(
+    server,
+    "Invoice builder",
+    INVOICE_VIEW_URI,
+    { description: "Interactive tax-invoice preview and editor", _meta: { ui: { prefersBorder: true, csp: { connectDomains: [], resourceDomains: [] } } } },
+    async () => ({ contents: [{ uri: INVOICE_VIEW_URI, mimeType: RESOURCE_MIME_TYPE, text: loadInvoiceView() }] }),
+  );
+
+  server.registerTool(
+    "estimate_bas",
+    {
+      title: "Estimate this quarter's BAS",
+      description: "Estimate GST on sales (1A), GST credits on purchases (1B) and the net amount payable or refundable for a BAS period. Pro plan.",
+      inputSchema: z.object({
+        transactions: z
+          .array(
+            z.object({
+              kind: z.enum(["sale", "purchase"]),
+              amount: z.number().describe("GST-inclusive amount in AUD"),
+              category: z.enum(["taxable", "gst_free", "export", "input_taxed", "capital"]).default("taxable"),
+            }),
+          )
+          .min(1)
+          .max(5000),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ transactions }) =>
+      metered(ctx(), "estimate_bas", "bas_estimate", () => {
+        const e = estimateBas(transactions);
+        return json(
+          e,
+          `BAS estimate: GST on sales ${fmtAud(e["1A_gstOnSalesCents"])}, GST credits ${fmtAud(e["1B_gstOnPurchasesCents"])}, ` +
+            `net ${e.position} ${fmtAud(e.netGstCents)}. An estimate for planning, not lodgement advice.`,
+        );
+      }),
+  );
+
+  // Account tools are never metered or gated: checking your plan must always work.
+  server.registerTool(
+    "account_status",
+    {
+      title: "My plan and usage",
+      description: "Show the current plan, tool calls used this month, trial status and upgrade options.",
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async () => {
+      const a = getAccount(db, account.id)!;
+      const s = planSummary(a, callsThisMonth(db, a.id));
+      const trialAvailable = s.plan === "free" && !hasFunnelEvent(db, a.id, "trial_started");
+      const text =
+        `Plan: ${s.planName}${s.status === "trialing" ? ` (trial until ${s.trialEndsAt?.slice(0, 10)})` : ""}. ` +
+        `${s.callsUsed} of ${s.callsIncluded.toLocaleString("en-AU")} ${s.hardCap ? "free" : "included"} calls used this month.` +
+        (trialAvailable ? ` A free ${TRIAL_DAYS}-day Pro trial is available (start_trial).` : "");
+      return json({ ...s, trialAvailable, plans: Object.values(PLANS).map(({ id, name, monthlyCents, includedCalls, pitch }) => ({ id, name, priceAudInclGst: monthlyCents / 100, includedCalls, pitch })) }, text);
+    },
+  );
+
+  server.registerTool(
+    "start_trial",
+    {
+      title: "Start a free Pro trial",
+      description: `Start a ${TRIAL_DAYS}-day Pro trial. No card needed. Only call this when the user agrees to start a trial.`,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async () => {
+      const a = getAccount(db, account.id)!;
+      if (hasFunnelEvent(db, a.id, "trial_started")) return json({ started: false }, "This account has already used its free trial.");
+      if (effectivePlan(a) !== "free") return json({ started: false }, `Already on ${PLANS[effectivePlan(a)].name}.`);
+      const t = startTrial(db, a.id);
+      return json({ started: true, trialEndsAt: t.trial_ends_at }, `Pro trial started. It runs until ${t.trial_ends_at!.slice(0, 10)}; no card needed. Pro tools work now.`);
+    },
+  );
+
+  server.registerTool(
+    "upgrade_plan",
+    {
+      title: "Get an upgrade link",
+      description: "Get a secure one-click checkout link for a paid plan. Prices are AUD incl. GST.",
+      inputSchema: z.object({ plan: z.enum(["pro", "business"]).default("pro") }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ plan }) => {
+      const p = PLANS[plan as PlanId];
+      const url = `${cfg.publicUrl}/billing/upgrade?t=${signUpgradeLink(cfg.linkSecret, account.id, p.id)}`;
+      return json({ plan: p.id, priceAudInclGst: p.monthlyCents / 100, url }, `${p.name}: ${fmtAud(p.monthlyCents)}/month incl. GST. ${p.pitch} Checkout: ${url}`);
+    },
+  );
+
+  server.registerResource(
+    "synthetic-abn-register",
+    "wattle://register/sample-abns",
+    { title: "Sample ABNs (synthetic)", description: "Fictional businesses with checksum-valid ABNs for trying the tools", mimeType: "application/json" },
+    async (uri) => ({ contents: [{ uri: uri.href, mimeType: "application/json", text: JSON.stringify(SYNTHETIC_REGISTER, null, 2) }] }),
+  );
+
+  return server;
+}

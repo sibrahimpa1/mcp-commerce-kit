@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
+  "name": "wattle-tools",
+  "description": "Wattle: Australian small-business tools for Claude (GST, ABN, invoices, BAS).",
+  "owner": {
+    "name": "Senka Ibrahimpašić",
+    "url": "https://github.com/sibrahimpa1"
+  },
+  "plugins": [
+    {
+      "name": "wattle-business-tools",
+      "source": "./plugin",
+      "description": "GST, ABN checks, ATO-compliant tax invoices with an interactive builder, and BAS estimates.",
+      "category": "productivity",
+      "tags": ["australia", "gst", "invoicing", "accounting", "mcp"]
+    }
+  ]
+}
