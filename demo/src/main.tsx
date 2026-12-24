@@ -3,18 +3,17 @@ import { createRoot } from "react-dom/client";
 import { api } from "../../dashboard/src/api";
 import "../../dashboard/src/index.css";
 import App, { type DemoParts } from "../../dashboard/src/App";
-import { Failed, Loading } from "../../dashboard/src/components/ui";
+import { Failed, Icon, Loading } from "../../dashboard/src/components/ui";
+import { applyTheme, savedTheme } from "../../dashboard/src/nav";
 import { reset } from "./backend/client";
-
-const chat = `${import.meta.env.BASE_URL}chat/`;
 
 function Reset() {
   const [busy, setBusy] = useState(false);
-  return <button className="btn" disabled={busy} onClick={() => { setBusy(true); void reset().then(() => { history.replaceState(null, "", location.pathname); location.reload(); }); }}>Reset demo</button>;
+  return <button className="btn" disabled={busy} onClick={() => { setBusy(true); void reset().then(() => { history.replaceState(null, "", location.pathname); location.reload(); }); }}><Icon name="reset" />Reset demo</button>;
 }
 
 const demo: DemoParts = {
-  tab: <a className="tab" href={chat}>Chat</a>,
+  assistant: `${import.meta.env.BASE_URL}chat/`,
   reset: <Reset />,
   addClient: async (key, client) => {
     const r = await fetch("/partner/v1/clients", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${key}` }, body: client });
@@ -25,7 +24,8 @@ const demo: DemoParts = {
 };
 
 const root = createRoot(document.getElementById("root")!);
-root.render(<div className="shell"><nav className="band" /><main><Loading rows={12} /></main></div>);
+applyTheme(savedTheme());
+root.render(<div className="app"><aside className="side" /><main className="main"><div className="card"><Loading rows={14} /></div></main></div>);
 
 /** Without an address, open an overdue account: its next two weeks show the most. */
 async function start() {

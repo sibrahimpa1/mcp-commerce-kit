@@ -3,19 +3,13 @@
   <head>
     <meta charset="UTF-8" />
     <!-- The invoice view inherits this policy. Its one script is allowed by hash, added at build time. -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' %VIEW_HASH%; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' %VIEW_HASH%; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'" />
     <link rel="icon" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Sample chat, Wattle</title>
+    <title>Assistant, Wattle</title>
   </head>
   <body>
-    <header>
-      <b>Sample chat</b>
-      <nav><a href="../">Console</a><button id="new" type="button">New invoice</button><button id="out" type="button">Sign out</button></nav>
-      <span id="status">Connecting…</span>
-    </header>
-    <main id="chat" aria-live="polite"></main>
-    <footer>Demo data. Estimates, not tax advice.</footer>
+    <div id="host" class="app"></div>
     <script type="module" src="../src/chat.ts"></script>
   </body>
 </html>

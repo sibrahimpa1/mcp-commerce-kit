@@ -155,8 +155,8 @@ const FEATURE_LABEL: Record<Feature, string> = {
   invoice_create: "Invoice builder",
   invoice_unbranded: "Unbranded invoices",
   invoice_finalize: "Finalising and numbering invoices",
-  bas_estimate: "BAS estimates",
-  abn_bulk: "Bulk ABN checks",
+  bas_estimate: "The BAS estimate",
+  abn_bulk: "The bulk ABN check",
 };
 
 /**

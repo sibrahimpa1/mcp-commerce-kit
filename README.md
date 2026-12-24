@@ -26,7 +26,7 @@ All data is synthetic. Stripe runs in test mode only; live keys are refused at s
 
 ![Price change replay](docs/screenshots/pricing.png)
 
-**In the chat.** A gated call is not an error. The tool returns a normal result with an offer, so the model can explain it, start a trial without a card and finish the job in the same conversation.
+**In the chat.** A gated call is not an error. The tool returns a normal result with an offer, so the model can explain it, start a trial without a card and finish the job in the same conversation. The assistant page shows it in a sample chat, with the customer's plan and usage beside it.
 
 ![The invoice view with an upgrade offer](docs/screenshots/mcp-app-paywall.png)
 
@@ -49,7 +49,7 @@ make dev
 | --- | --- |
 | Console | http://localhost:8787 |
 | MCP endpoint | http://localhost:8787/mcp |
-| Invoice view in a test host | http://localhost:8787/dev/app-host/ |
+| Assistant: a sample chat with the invoice view | http://localhost:8787/dev/app-host/ |
 
 `make demo` runs a scripted MCP client from sign-in to a finalised invoice; its calls appear in the console. To use a real client:
 

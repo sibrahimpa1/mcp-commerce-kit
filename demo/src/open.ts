@@ -12,6 +12,8 @@ function show(html: string) {
   document.head.querySelector("style")?.remove();
   const style = doc.querySelector("style");
   if (style) document.head.append(document.adoptNode(style));
+  // The server serves its icon at the root; here it sits under the demo's base.
+  doc.querySelectorAll("img").forEach((i) => i.setAttribute("src", import.meta.env.BASE_URL + i.getAttribute("src")!.replace(/^\//, "")));
   document.body.replaceChildren(...doc.body.childNodes);
 }
 

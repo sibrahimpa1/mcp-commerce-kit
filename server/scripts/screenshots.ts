@@ -40,9 +40,9 @@ for (const [hash, name] of [[`requests/${gated}`, "requests"], ["metering", "met
   await shot(page, name);
 }
 
-// MCP App inside the reference host: OAuth consent → invoice → paywall banner
+// MCP App inside the assistant page: OAuth consent → invoice → paywall banner
 const app = await ctx.newPage();
-await app.setViewportSize({ width: 1100, height: 1000 });
+await app.setViewportSize({ width: 1440, height: 1140 });
 await app.goto(`${BASE}/dev/app-host/`);
 await app.waitForURL(/\/oauth\/authorize/);
 await app.fill("#email", `owner+${Date.now().toString(36)}@saltbush.example`);
@@ -50,7 +50,7 @@ await app.fill("#business", "Saltbush Coffee Roasters");
 await app.click("button[type=submit]");
 await app.waitForURL(/\/dev\/app-host\/$/);
 const frame = app.frameLocator("iframe.app");
-await frame.getByText("Tax invoice").waitFor();
+await frame.getByRole("heading", { name: "Tax invoice" }).waitFor();
 await frame.getByRole("button", { name: /Finalise invoice/ }).click();
 await frame.getByText("Finalising is a Pro feature").waitFor();
 await shot(app, "mcp-app-paywall");

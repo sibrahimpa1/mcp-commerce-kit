@@ -51,14 +51,14 @@ function render() {
   const editable = !r.finalized;
   root.innerHTML = `
   <section class="sheet">
-    ${inv.watermark ? `<div class="watermark" aria-hidden="true"><span>${esc(inv.watermark)}</span></div>` : ""}
+    ${inv.watermark ? `<div class="watermark"><span>${esc(inv.watermark)}</span></div>` : ""}
     <div class="head">
       <div><h1>${esc(inv.title)}</h1><div class="muted num">${esc(inv.number)}</div></div>
       <div class="meta num">Issued ${esc(inv.issueDate)}<br>Due ${esc(inv.dueDate)}</div>
     </div>
     <div class="parties">
       <div><div class="label">From</div><b>${esc(inv.seller.name)}</b>ABN ${esc(inv.seller.abnFormatted)}${inv.seller.email ? `<br>${esc(inv.seller.email)}` : ""}</div>
-      <div><div class="label">Bill to</div><b>${esc(inv.buyer.name)}</b>${inv.buyer.abn ? `ABN ${esc(inv.buyer.abn)}` : ""}${inv.buyer.email ? `<br>${esc(inv.buyer.email)}` : ""}</div>
+      <div><div class="label">Bill to</div><b>${esc(inv.buyer.name)}</b>${inv.buyer.abn ? `ABN ${esc(inv.buyer.abn)}` : ""}${inv.buyer.email ? `${inv.buyer.abn ? "<br>" : ""}${esc(inv.buyer.email)}` : ""}</div>
     </div>
     <table>
       <thead><tr><th>Description</th><th class="r">Qty</th><th class="r">Unit price</th><th class="r hide">GST</th><th class="r">Amount</th></tr></thead>
@@ -71,18 +71,18 @@ function render() {
           <td class="r num">${aud(l.inclusiveCents)}</td></tr>`).join("")}
       </tbody>
     </table>
+    <div class="foot"><div class="checks">${inv.compliance.ok
+      ? `<span class="ok">Meets ATO tax-invoice requirements</span>`
+      : `<b>Fix before sending:</b><ul>${inv.compliance.issues.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`}</div>
     <div class="totals num">
       <div><span>Subtotal (ex GST)</span><span>${aud(t.ex)}</span></div>
       <div><span>GST</span><span>${aud(t.gst)}</span></div>
       <div class="grand"><span>Total (AUD)</span><span>${aud(t.inc)}</span></div>
-    </div>
-    <div class="checks">${inv.compliance.ok
-      ? `<span class="ok">Meets ATO tax-invoice requirements</span>`
-      : `<b>Fix before sending:</b><ul>${inv.compliance.issues.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`}</div>
+    </div></div>
   </section>
   ${state.upgrade ? upsell(state.upgrade) : ""}
   <div class="bar">
-    ${r.finalized ? `<span class="status">Finalised as ${esc(inv.number)}</span>` : state.upgrade ? "" : `<button id="finalize" ${state.busy ? "disabled" : ""}>${state.dirty ? "Save and finalise" : "Finalise invoice"}</button>`}
+    ${r.finalized ? `<span class="status done">Finalised as ${esc(inv.number)}</span>` : state.upgrade ? "" : `<button id="finalize" ${state.busy ? "disabled" : ""}>${state.dirty ? "Save and finalise" : "Finalise invoice"}</button>`}
     <span class="status">${esc(state.status)}</span>
   </div>`;
   root.querySelectorAll<HTMLInputElement>("input[data-i]").forEach((el) => el.addEventListener("change", onEdit));

@@ -103,7 +103,7 @@ for (const width of process.argv.length > 2 ? process.argv.slice(2).map(Number) 
   await step("webhook replay and bad signature", async () => {
     const h = (await get("/api/console/deliveries?outcome=failed")).rows[0].id;
     await p.goto(`${B}#webhooks/${h}`); await p.getByRole("button", { name: "Replay" }).click(); await toast("Replayed: applied");
-    if (width < 861) await p.getByRole("link", { name: "Webhooks" }).click();
+    if (width < 861) await p.getByRole("link", { name: "All webhooks" }).click();
     await p.getByRole("button", { name: "Test event" }).click(); await p.getByLabel("Delivery").selectOption("signature"); await p.locator("dialog option").first().waitFor({ state: "attached" });
     await p.getByRole("button", { name: "Send event" }).click(); await p.getByText("Bad signature, signature does not match").waitFor();
   });
@@ -121,12 +121,17 @@ for (const width of process.argv.length > 2 ? process.argv.slice(2).map(Number) 
   });
 
   const view = p.frameLocator("iframe.app");
-  await step("invoice in the chat", async () => { if (width < 861) await p.goto(`${B}chat/`); else await p.getByRole("link", { name: "Chat" }).click(); await view.getByRole("button", { name: "Finalise invoice" }).waitFor(); await view.getByText("Draft · made with Wattle Free").waitFor(); });
+  await step("invoice in the chat", async () => { if (width < 861) await p.goto(`${B}chat/`); else await p.getByRole("link", { name: "Assistant" }).click(); await view.getByRole("button", { name: "Finalise invoice" }).waitFor(); await view.getByText("Draft · made with Wattle Free").waitFor(); });
   await step("edit, offer, trial, finalise", async () => {
     await view.getByLabel("Quantity, line 1").fill("20"); await view.getByLabel("Quantity, line 1").blur(); await view.getByText("A$1,247.20").waitFor();
     await view.getByRole("button", { name: "Save and finalise" }).click(); await view.getByText("Finalising is a Pro feature").waitFor();
     await view.getByRole("button", { name: "Start free trial" }).click(); await view.getByText("Finalised as INV-0001").waitFor();
     await p.reload(); await view.getByText("Finalised as INV-0001").waitFor();
+  });
+  await step("plan card, a refused question and a served one", async () => {
+    await p.getByText("Pro trial", { exact: true }).waitFor();
+    await p.getByRole("button", { name: "Check my suppliers" }).click(); await p.getByRole("button", { name: "Get Business" }).waitFor();
+    await p.getByRole("button", { name: "Estimate my BAS" }).click(); await p.getByText("A$2,350.00").waitFor();
   });
   await step("the console shows the chat's customer", async () => {
     const id = (await get("/api/console/accounts?filter=all&q=owner@saltbush.example")).rows[0].id;

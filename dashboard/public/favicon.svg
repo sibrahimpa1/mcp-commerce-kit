@@ -1,9 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Wattle">
-  <rect width="128" height="128" rx="16" fill="#0f2a94"/>
-  <g fill="#ffd02e">
-    <circle cx="64" cy="40" r="15"/><circle cx="40" cy="62" r="13"/><circle cx="88" cy="62" r="13"/>
-    <circle cx="52" cy="88" r="11"/><circle cx="78" cy="88" r="11"/>
-  </g>
-  <g fill="#d99a00"><circle cx="64" cy="40" r="6"/><circle cx="40" cy="62" r="5"/><circle cx="88" cy="62" r="5"/></g>
-  <path d="M64 56 L64 108 M64 76 L44 66 M64 76 L84 66 M64 94 L54 90 M64 94 L74 90" stroke="#c8d8ff" stroke-width="3" stroke-linecap="round" fill="none"/>
+  <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#1e40af"/><stop offset="1" stop-color="#4f8ff7"/></linearGradient></defs>
+  <rect width="128" height="128" rx="36" fill="url(#g)"/>
+  <path d="M64 58v44M64 78 46 66M64 78l18-12" stroke="#fff" stroke-opacity=".7" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <g fill="#fff"><circle cx="64" cy="40" r="15"/><circle cx="40" cy="60" r="12"/><circle cx="88" cy="60" r="12"/></g>
 </svg>

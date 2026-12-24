@@ -13,6 +13,8 @@ WORKDIR /build/server
 COPY server/package*.json ./
 RUN npm ci
 COPY server/ ./
+# The assistant page shares the console's look and navigation.
+COPY dashboard/src /build/dashboard/src
 RUN npm run build && npm prune --omit=dev
 
 FROM node:22-slim

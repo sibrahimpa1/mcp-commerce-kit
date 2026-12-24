@@ -1,11 +1,14 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { FEATURE, PLAN, ago, api, day, int, plural, stamp, time, useApi, type Decision, type Delivery, type DeliveryDetail, type ListRow, type Meta, type Outcome, type RequestDetail, type RequestRow } from "../api";
-import { Dialog, Empty, Failed, Field, Json, Loading, Segmented, go, useToast } from "../components/ui";
+import { Card, Dialog, Empty, Failed, Field, Head, Icon, Json, Loading, Pill, Segmented, Tile, go, useToast } from "../components/ui";
+import type { IconName } from "../icons";
 import { ruleText } from "./Track";
 
 const OUTCOME: Record<Outcome, string> = { ok: "Served", gated: "Needs a plan", quota: "Out of calls", error: "Failed", denied: "Not signed in" };
 const DELIVERY: Record<string, string> = { applied: "Applied", duplicate: "Duplicate", ignored: "Ignored", stale: "Out of date", unmatched: "No account", rejected: "Bad signature", failed: "Failed" };
-const mark = (o: string) => (o === "ok" || o === "applied" ? "good" : ["error", "failed", "rejected", "denied"].includes(o) ? "bad" : "mid");
+const mark = (o: string) => (o === "ok" || o === "applied" ? "good" : ["error", "failed", "rejected", "denied"].includes(o) ? "bad" : "warn");
+const SIGN: Record<string, IconName> = { good: "check", bad: "x", warn: "alert" };
+const ms = (n: number) => `${n < 10 ? n.toFixed(1) : Math.round(n)} ms`;
 
 /** Poll for rows newer than the newest one shown. */
 function useFeed<T extends { id: number }>(path: string, live: boolean) {
@@ -41,20 +44,20 @@ export default function Requests({ view, id, meta }: { view: "requests" | "webho
   const [live, setLive] = useState(true);
   const [compose, setCompose] = useState(false);
   const pokes = useRef<() => void>(() => {});
+  // With room for both, start with something open: a refused call says the most.
+  const [first, setFirst] = useState<{ view: string; id: string }>();
+  const wide = window.matchMedia("(min-width: 861px)").matches;
+  const shown = picked ?? (wide && first?.view === view ? first.id : undefined);
+  const onRows = useCallback((rows: { id: number; outcome: string }[]) => setFirst((f) => (f?.view === view ? f : { view, id: String((rows.find((r) => ["gated", "quota", "failed"].includes(r.outcome)) ?? rows[0]).id) })), [view]);
   return (
-    <div className={`split ${picked ? "has-detail" : ""}`}>
-      <section className="list" aria-label={view === "requests" ? "Requests" : "Webhook deliveries"}>
-        <div className="list-head inline">
-          <h1 className="sr">Requests</h1>
-          <Segmented label="Show" value={view} options={[["requests", "Requests"], ["webhooks", "Webhooks"]]} onChange={(v) => go(v)} />
-          <label className="check"><input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} />Live</label>
-          {meta.billing === "demo" && <button className="btn primary push" onClick={() => setCompose(true)}>{view === "requests" ? "Test call" : "Test event"}</button>}
-        </div>
-        {view === "requests" ? <Calls live={live} picked={picked} scope={scope} clear={() => { setScope(undefined); go("requests"); }} pokes={pokes} /> : <Deliveries live={live} picked={picked} pokes={pokes} />}
-      </section>
-      <section className="detail" aria-label="Details">
-        {!picked ? <Empty>{view === "requests" ? "Pick a request." : "Pick a delivery."}</Empty> : view === "requests" ? <Call key={picked} id={picked} meta={meta} back={scope ? `#requests/account:${scope}` : "#requests"} /> : <DeliveryView key={picked} id={picked} onReplay={() => pokes.current()} />}
-      </section>
+    <div className={`page requests ${picked ? "has-detail" : ""}`}>
+      <Head title="Requests" sub={view === "requests" ? "Every call and why it was served or refused" : "Every billing event and what it changed"}>
+        <Segmented label="Show" value={view} options={[["requests", "Calls"], ["webhooks", "Webhooks"]]} onChange={(v) => go(v)} />
+        <label className="live"><input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} />Live</label>
+        {meta.billing === "demo" && <button className="btn primary" onClick={() => setCompose(true)}><Icon name="play" />{view === "requests" ? "Test call" : "Test event"}</button>}
+      </Head>
+      {view === "requests" ? <Calls live={live} picked={shown} scope={scope} clear={() => { setScope(undefined); go("requests"); }} pokes={pokes} onRows={onRows}>{shown ? <Call key={shown} id={shown} meta={meta} back={scope ? `#requests/account:${scope}` : "#requests"} /> : <div className="card"><Empty icon="requests">Pick a call.</Empty></div>}</Calls>
+        : <Deliveries live={live} picked={shown} pokes={pokes} onRows={onRows}>{shown ? <DeliveryView key={shown} id={shown} onReplay={() => pokes.current()} /> : <div className="card"><Empty icon="webhook">Pick a delivery.</Empty></div>}</Deliveries>}
       {compose && (view === "requests"
         ? <CallDialog account={scope} onClose={() => setCompose(false)} onDone={(rid) => { setCompose(false); pokes.current(); if (rid) go("requests", rid); }} />
         : <EventDialog onClose={() => setCompose(false)} onDone={(did) => { setCompose(false); pokes.current(); go("webhooks", did); }} />)}
@@ -62,35 +65,57 @@ export default function Requests({ view, id, meta }: { view: "requests" | "webho
   );
 }
 
-function Calls({ live, picked, scope, clear, pokes }: { live: boolean; picked?: string; scope?: string; clear: () => void; pokes: { current: () => void } }) {
+type FeedProps = { live: boolean; picked?: string; pokes: { current: () => void }; onRows: (rows: { id: number; outcome: string }[]) => void; children: ReactNode };
+
+/** How the outcomes divide, as one bar and as the filter. */
+function Outcomes({ names, counts, value, onChange, children }: { names: Record<string, string>; counts?: { outcome: string; n: number }[]; value: string; onChange: (v: string) => void; children?: ReactNode }) {
+  const n = (o: string) => counts?.find((c) => c.outcome === o)?.n ?? 0;
+  const total = Object.keys(names).reduce((s, o) => s + n(o), 0);
+  return (
+    <section className="card outcomes" aria-label="Outcomes">
+      <div className="split-bar" aria-hidden="true">{Object.keys(names).filter(n).map((o) => <i key={o} className={o} style={{ flexGrow: n(o) }} title={`${names[o]}: ${int(n(o))}`} />)}</div>
+      <div className="filters"><Segmented label="Outcome" value={value} onChange={onChange} options={[["", <>All{total > 0 && <small>{int(total)}</small>}</>], ...Object.entries(names).filter(([k]) => n(k) || k === value).map(([k, t]) => [k, <><i className={`dot ${k}`} />{t}<small>{int(n(k))}</small></>] as [string, ReactNode])]} />{children}</div>
+    </section>
+  );
+}
+
+function Calls({ live, picked, scope, clear, pokes, onRows, children }: FeedProps & { scope?: string; clear: () => void }) {
   const [outcome, setOutcome] = useState("");
   const [tool, setTool] = useState("");
   const q = new URLSearchParams({ ...(outcome && { outcome }), ...(tool && { tool }), ...(scope && { account: scope }) }).toString();
   const f = useFeed<RequestRow>(`/api/console/requests${q ? `?${q}` : ""}`, live);
   pokes.current = f.poll;
-  const n = (o: string) => f.counts?.find((c) => c.outcome === o)?.n;
+  useEffect(() => { if (f.rows?.length) onRows(f.rows); }, [f.rows, onRows]);
   const who = scope ? f.rows?.find((r) => r.accountId === scope) : undefined;
   return (
     <>
-      <div className="filters">
-        <select aria-label="Outcome" value={outcome} onChange={(e) => setOutcome(e.target.value)}><option value="">All outcomes</option>{Object.entries(OUTCOME).map(([k, t]) => <option key={k} value={k}>{t}{n(k) ? ` (${n(k)})` : ""}</option>)}</select>
+      <Outcomes names={OUTCOME} counts={f.counts} value={outcome} onChange={setOutcome}>
         <select aria-label="Tool" value={tool} onChange={(e) => setTool(e.target.value)}><option value="">All tools</option>{f.tools?.map((t) => <option key={t}>{t}</option>)}</select>
-        {scope && <button className="btn" onClick={clear} aria-label="Show all accounts">{who?.business ?? who?.email ?? "One account"} ×</button>}
+        {scope && <button className="btn" onClick={clear} aria-label="Show all accounts">{who?.business ?? who?.email ?? "One account"}<Icon name="x" /></button>}
+      </Outcomes>
+      <div className="split">
+        <section className="card flush list-card" aria-label="Requests">
+          {f.error ? <Failed error={f.error} retry={f.reload} /> : !f.rows ? <Loading rows={12} /> : f.rows.length === 0 ? <Empty>No requests match.</Empty> : (
+            <ul className="rows">
+              {f.rows.map((r) => (
+                <li key={r.id}><a href={`#requests/${r.id}`} aria-current={String(r.id) === picked ? "true" : undefined}>
+                  <Tile tone={mark(r.outcome)} icon={SIGN[mark(r.outcome)]} />
+                  <span className="t"><b>{r.tool ?? r.method}</b><span className="muted small">{r.business ?? r.email ?? "Unknown caller"}</span></span>
+                  <span className="end"><Pill tone={mark(r.outcome)}>{OUTCOME[r.outcome]}</Pill><time className="num muted small" dateTime={r.at} title={stamp(r.at)}>{time(r.at)}</time></span>
+                </a></li>
+              ))}
+              {!f.end && <li className="more"><button className="btn wide" onClick={() => void f.older()}>Show older</button></li>}
+            </ul>
+          )}
+        </section>
+        <section className="detail" aria-label="Details">{children}</section>
       </div>
-      {f.error ? <Failed error={f.error} retry={f.reload} /> : !f.rows ? <Loading rows={12} /> : f.rows.length === 0 ? <Empty>No requests match.</Empty> : (
-        <ul className="rows log">
-          {f.rows.map((r) => (
-            <li key={r.id}><a href={`#requests/${r.id}`} aria-current={String(r.id) === picked ? "true" : undefined}>
-              <time className="num" dateTime={r.at} title={stamp(r.at)}>{time(r.at)}</time><b className="mono">{r.tool ?? r.method}</b><span className={`outcome ${mark(r.outcome)}`}>{OUTCOME[r.outcome]}</span>
-              <span className="who">{r.business ?? r.email ?? "Unknown caller"}</span><span className="num right ms">{r.ms < 10 ? r.ms.toFixed(1) : Math.round(r.ms)} ms</span>
-            </a></li>
-          ))}
-          {!f.end && <li><button className="btn wide" onClick={() => void f.older()}>Show older</button></li>}
-        </ul>
-      )}
     </>
   );
 }
+
+const Back = ({ href, children }: { href: string; children: ReactNode }) => <a className="back" href={href}><Icon name="back" />{children}</a>;
+const Path = ({ steps }: { steps: { key: string | number; tone: string; title: ReactNode; text: ReactNode }[] }) => <ol className="path">{steps.map((p) => <li key={p.key} className={p.tone}><span className="node"><Icon name={SIGN[p.tone]} /></span><b>{p.title}</b><span>{p.text}</span></li>)}</ol>;
 
 const outcomeText = (d: Decision, included?: number) =>
   d.allowed
@@ -99,8 +124,8 @@ const outcomeText = (d: Decision, included?: number) =>
 
 function Call({ id, meta, back }: { id: string; meta: Meta; back: string }) {
   const { data: r, error, reload } = useApi<RequestDetail>(`/api/console/requests/${encodeURIComponent(id)}`);
-  if (error && !r) return <><a className="back" href={back}>Requests</a><Failed error={error} retry={reload} /></>;
-  if (!r) return <Loading rows={10} />;
+  if (error && !r) return <div className="card"><Back href={back}>Requests</Back><Failed error={error} retry={reload} /></div>;
+  if (!r) return <div className="card"><Loading rows={10} /></div>;
   const t = r.trace, d = t?.decision;
   const incl = (p: string) => meta.plans.find((x) => x.id === p)?.includedCalls ?? 0;
   const rules = t?.rules.filter((x) => Date.parse(x.starts_at) <= Date.parse(t.at) && (!x.ends_at || Date.parse(x.ends_at) > Date.parse(t.at))) ?? [];
@@ -115,37 +140,46 @@ function Call({ id, meta, back }: { id: string; meta: Meta; back: string }) {
   path.push(["Result", mark(r.outcome), `${OUTCOME[r.outcome]}, HTTP ${r.status}`]);
   return (
     <article className="inspect">
-      <a className="back" href={back}>Requests</a>
-      <header><h2 className="mono">{r.tool ?? r.method}</h2><p className="sub"><span>{stamp(r.at)}</span><span>{r.ms < 10 ? r.ms.toFixed(1) : Math.round(r.ms)} ms</span>{r.accountId && <a href={`#accounts/${r.accountId}`}>{r.business ?? r.email}</a>}</p></header>
-      <ol className="path">{path.map(([k, tone, v]) => <li key={k} className={tone}><b>{k}</b><span>{v}</span></li>)}</ol>
+      <section className="card">
+        <Back href={back}>Requests</Back>
+        <header className="account-head"><Tile tone={mark(r.outcome)} icon="tool" /><div className="who"><h2>{r.tool ?? r.method}</h2><p className="meta">{r.accountId && <a href={`#accounts/${r.accountId}`}>{r.business ?? r.email}</a>}<span className="num">{stamp(r.at)}</span><span className="num">{ms(r.ms)}</span></p></div><Pill tone={mark(r.outcome)}>{OUTCOME[r.outcome]}</Pill></header>
+        <Path steps={path.map(([k, tone, v]) => ({ key: k, tone, title: k, text: v }))} />
+      </section>
       {r.whatIf && (
-        <section><div className="section-head"><h3>Same call on another plan</h3></div>
-          <table className="plain"><tbody>{r.whatIf.map((w) => <tr key={w.plan}><th scope="row">{PLAN[w.plan]}</th><td className={w.decision.allowed ? "yes" : "no"}>{outcomeText(w.decision, incl(w.plan))}</td></tr>)}</tbody></table>
-        </section>
+        <Card title="Same call on another plan" icon="layers">
+          <ul className="grid g3 what-if">{r.whatIf.map((w) => <li key={w.plan} className="well"><div><b>{PLAN[w.plan]}</b><Pill tone={w.decision.allowed ? "good" : "bad"}>{w.decision.allowed ? "Allowed" : "Refused"}</Pill></div><p className="muted small">{outcomeText(w.decision, incl(w.plan))}</p></li>)}</ul>
+        </Card>
       )}
-      {r.args !== null && <section><div className="section-head"><h3>Arguments</h3><span className="dim">Redacted</span></div><Json value={r.args} /></section>}
+      {r.args !== null && <Card title="Arguments" icon="code" end={<Pill icon="shield">Redacted</Pill>}><Json value={r.args} /></Card>}
     </article>
   );
 }
 
-function Deliveries({ live, picked, pokes }: { live: boolean; picked?: string; pokes: { current: () => void } }) {
+function Deliveries({ live, picked, pokes, onRows, children }: FeedProps) {
   const [outcome, setOutcome] = useState("");
   const f = useFeed<Delivery>(`/api/console/deliveries${outcome ? `?outcome=${outcome}` : ""}`, live);
   pokes.current = f.poll;
+  useEffect(() => { if (f.rows?.length) onRows(f.rows); }, [f.rows, onRows]);
   return (
     <>
-      <div className="filters"><select aria-label="Outcome" value={outcome} onChange={(e) => setOutcome(e.target.value)}><option value="">All outcomes</option>{Object.entries(DELIVERY).map(([k, t]) => { const n = f.counts?.find((c) => c.outcome === k)?.n; return <option key={k} value={k}>{t}{n ? ` (${n})` : ""}</option>; })}</select></div>
-      {f.error ? <Failed error={f.error} retry={f.reload} /> : !f.rows ? <Loading rows={12} /> : f.rows.length === 0 ? <Empty>No deliveries match.</Empty> : (
-        <ul className="rows log hooks">
-          {f.rows.map((r) => (
-            <li key={r.id}><a href={`#webhooks/${r.id}`} aria-current={String(r.id) === picked ? "true" : undefined}>
-              <time className="num" dateTime={r.at}>{day(r.at)} {time(r.at).slice(0, 5)}</time><b className="mono">{r.type}</b><span className={`outcome ${mark(r.outcome)}`}>{DELIVERY[r.outcome]}</span>
-              <span className="who">{r.business ?? r.email ?? "No account"}</span><span className="right">{r.source === "replay" ? "Replay" : r.source === "demo" ? "Test" : ""}</span>
-            </a></li>
-          ))}
-          {!f.end && <li><button className="btn wide" onClick={() => void f.older()}>Show older</button></li>}
-        </ul>
-      )}
+      <Outcomes names={DELIVERY} counts={f.counts} value={outcome} onChange={setOutcome} />
+      <div className="split">
+        <section className="card flush list-card" aria-label="Webhook deliveries">
+          {f.error ? <Failed error={f.error} retry={f.reload} /> : !f.rows ? <Loading rows={12} /> : f.rows.length === 0 ? <Empty>No deliveries match.</Empty> : (
+            <ul className="rows">
+              {f.rows.map((r) => (
+                <li key={r.id}><a href={`#webhooks/${r.id}`} aria-current={String(r.id) === picked ? "true" : undefined}>
+                  <Tile tone={mark(r.outcome)} icon={SIGN[mark(r.outcome)]} />
+                  <span className="t"><b>{r.type}</b><span className="muted small">{r.business ?? r.email ?? "No account"}{r.source === "replay" ? ", replay" : r.source === "demo" ? ", test" : ""}</span></span>
+                  <span className="end"><Pill tone={mark(r.outcome)}>{DELIVERY[r.outcome]}</Pill><time className="num muted small" dateTime={r.at}>{day(r.at)} {time(r.at).slice(0, 5)}</time></span>
+                </a></li>
+              ))}
+              {!f.end && <li className="more"><button className="btn wide" onClick={() => void f.older()}>Show older</button></li>}
+            </ul>
+          )}
+        </section>
+        <section className="detail" aria-label="Details">{children}</section>
+      </div>
     </>
   );
 }
@@ -154,8 +188,8 @@ function DeliveryView({ id, onReplay }: { id: string; onReplay: () => void }) {
   const { data: d, error, reload } = useApi<DeliveryDetail>(`/api/console/deliveries/${encodeURIComponent(id)}`);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
-  if (error && !d) return <><a className="back" href="#webhooks">Webhooks</a><Failed error={error} retry={reload} /></>;
-  if (!d) return <Loading rows={10} />;
+  if (error && !d) return <div className="card"><Back href="#webhooks">All webhooks</Back><Failed error={error} retry={reload} /></div>;
+  if (!d) return <div className="card"><Loading rows={10} /></div>;
   const replay = async () => {
     setBusy(true);
     try { const r = await api<{ result?: string; outcome?: string }>(`/api/console/deliveries/${id}/replay`, {}); const o = r.outcome ?? r.result ?? ""; toast({ text: `Replayed: ${(DELIVERY[o] ?? o).toLowerCase()}`, bad: o === "failed" }); reload(); onReplay(); }
@@ -164,16 +198,15 @@ function DeliveryView({ id, onReplay }: { id: string; onReplay: () => void }) {
   };
   return (
     <article className="inspect">
-      <a className="back" href="#webhooks">Webhooks</a>
-      <header className="account-head"><div><h2 className="mono">{d.type}</h2><p className="sub"><span>{DELIVERY[d.outcome]}{d.detail ? `, ${d.detail}` : ""}</span>{d.accountId && <a href={`#accounts/${d.accountId}`}>{d.business ?? d.email}</a>}</p></div>
-        <div className="actions"><button className={`btn ${d.outcome === "failed" ? "primary" : ""}`} disabled={busy || !d.payload} onClick={replay}>Replay</button></div></header>
-      {d.attempts.length > 0 && (
-        <section><div className="section-head"><h3>{plural(d.attempts.length, "attempt")}</h3><span className="dim mono">{d.eventId}</span></div>
-          <ol className="path">{d.attempts.map((a) => <li key={a.id} className={mark(a.outcome)}><b className="num">{stamp(a.at)}</b><span>{DELIVERY[a.outcome]}{a.source === "replay" ? ", replay" : a.source === "demo" ? ", test" : ""}{a.detail ? `, ${a.detail}` : ""}</span></li>)}</ol>
-          {d.created && <p className="none">Event created {ago(new Date(d.created * 1000).toISOString())}</p>}
-        </section>
-      )}
-      <section><div className="section-head"><h3>Payload</h3></div>{d.payload ? <Json value={d.payload} /> : <p className="none">Not kept.</p>}</section>
+      <section className="card">
+        <Back href="#webhooks">All webhooks</Back>
+        <header className="account-head"><Tile tone={mark(d.outcome)} icon="webhook" /><div className="who"><h2>{d.type.split(".").map((x, i) => <span key={i}>{i > 0 && <>.<wbr /></>}{x}</span>)}</h2><p className="meta">{d.accountId && <a href={`#accounts/${d.accountId}`}>{d.business ?? d.email}</a>}{d.created && <span>Created {ago(new Date(d.created * 1000).toISOString())}</span>}</p></div>
+          <button className={`btn ${d.outcome === "failed" ? "primary" : ""}`} disabled={busy || !d.payload} onClick={replay}><Icon name="reset" />Replay</button></header>
+        <div className="pills"><Pill tone={mark(d.outcome)}>{DELIVERY[d.outcome]}{d.detail ? `, ${d.detail}` : ""}</Pill></div>
+        {d.attempts.length > 0 && <><h3 className="gap">{plural(d.attempts.length, "attempt")}</h3>
+          <Path steps={d.attempts.map((a) => ({ key: a.id, tone: mark(a.outcome), title: <span className="num">{stamp(a.at)}</span>, text: `${DELIVERY[a.outcome]}${a.source === "replay" ? ", replay" : a.source === "demo" ? ", test" : ""}${a.detail ? `, ${a.detail}` : ""}` }))} /></>}
+      </section>
+      <Card title="Payload" icon="code" end={d.eventId && <span className="muted code">{d.eventId}</span>}>{d.payload ? <Json value={d.payload} /> : <p className="muted">Not kept.</p>}</Card>
     </article>
   );
 }
@@ -220,8 +253,8 @@ function CallDialog({ account, onClose, onDone }: { account?: string; onClose: (
       <form onSubmit={submit}>
         <AccountPicker value={acct} onChange={setAcct} />
         <Field label="Tool"><select value={tool} onChange={(e) => { setTool(e.target.value); setArgs(JSON.stringify(SAMPLES[e.target.value], null, 2)); }}>{Object.keys(SAMPLES).map((t) => <option key={t}>{t}</option>)}</select></Field>
-        <Field label="Arguments"><textarea className="mono" rows={8} spellCheck={false} value={args} onChange={(e) => setArgs(e.target.value)} /></Field>
-        {error && <p className="bad" role="alert">{error}</p>}
+        <Field label="Arguments"><textarea className="code" rows={8} spellCheck={false} value={args} onChange={(e) => setArgs(e.target.value)} /></Field>
+        {error && <p className="error" role="alert">{error}</p>}
         <footer><button type="button" className="btn" onClick={onClose}>Close</button><button className="btn primary" disabled={busy || !acct}>Send call</button></footer>
       </form>
     </Dialog>
@@ -247,7 +280,7 @@ function EventDialog({ onClose, onDone }: { onClose: () => void; onDone: (id: nu
         <Field label="Event"><select name="type"><option>invoice.payment_failed</option><option>invoice.paid</option><option>customer.subscription.updated</option><option>customer.subscription.deleted</option></select></Field>
         <Field label="Plan"><select name="plan"><option value="pro">Pro</option><option value="business">Business</option></select></Field>
         <Field label="Delivery"><select name="fault"><option value="none">Normal</option><option value="twice">Sent twice</option><option value="late">A day late</option><option value="signature">Wrong signature</option></select></Field>
-        {error && <p className="bad" role="alert">{error}</p>}
+        {error && <p className="error" role="alert">{error}</p>}
         <footer><button type="button" className="btn" onClick={onClose}>Close</button><button className="btn primary" disabled={busy || !acct}>Send event</button></footer>
       </form>
     </Dialog>

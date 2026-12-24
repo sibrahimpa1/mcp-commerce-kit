@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { FEATURE, PLAN, ago, api, aud, day, int, plural, stamp, useApi, ApiError, type Access, type Detail, type Feature, type ListRow, type Meta, type PlanId, type Source, type Line } from "../api";
-import { Dialog, Empty, Failed, Field, Loading, Menu, useToast } from "../components/ui";
+import { FEATURE, PLAN, ago, api, aud, day, int, pct, plural, stamp, useApi, ApiError, type Access, type Detail, type Feature, type ListRow, type Meta, type PlanId, type Source, type Line } from "../api";
+import { Card, Dialog, Empty, Failed, Field, Head, Icon, Kpi, Loading, Menu, Pill, Segmented, Spark, Tile, initials, useToast, type Tone } from "../components/ui";
 import { Track, ruleText } from "./Track";
 
 type Filter = "attention" | "all" | "active" | "trialing" | "past_due" | "canceled" | "free";
@@ -15,7 +15,23 @@ const REASON: Record<string, (r: ListRow) => string> = {
   near_cap: (r) => `${int(r.used!)} of ${int(r.included)} calls`,
 };
 
-export default function Accounts({ id, meta }: { id?: string; meta: Meta }) {
+const toneOf = (r: ListRow): Tone => (r.reason === "past_due" || r.reason === "token_reuse" ? "bad" : r.reason ? "warn" : "");
+
+/** How the business is doing, from the same figures as the growth page. */
+function Overview({ counts }: { counts: Record<string, number> }) {
+  const o = useApi<{ mrrCents: number; payingAccounts: number; trialingAccounts: number; trialToPaid: number }>("/api/gtm/overview", 30_000).data;
+  const months = useApi<{ months: { pro: number; business: number; paying: number }[] }>("/api/gtm/revenue").data?.months ?? [];
+  return (
+    <div className="grid g4 overview">
+      <Kpi label="Monthly revenue" color="var(--business)" value={o ? aud(o.mrrCents, 0) : "–"}><Spark values={months.map((m) => m.pro + m.business)} /></Kpi>
+      <Kpi label="Paying" color="var(--c2)" value={o ? int(o.payingAccounts) : "–"}><Spark values={months.map((m) => m.paying)} color="var(--c2)" /></Kpi>
+      <Kpi label="In trial" color="var(--trial)" value={o ? int(o.trialingAccounts) : "–"}>{o && <Pill tone="accent">{pct(o.trialToPaid)} go on to pay</Pill>}</Kpi>
+      <Kpi label="Overdue" color="var(--due)" value={counts.past_due === undefined ? "–" : int(counts.past_due)}>{!!counts.past_due && <Pill tone="bad">Losing access</Pill>}</Kpi>
+    </div>
+  );
+}
+
+export default function Accounts({ id, meta, onCount }: { id?: string; meta: Meta; onCount: (n: number) => void }) {
   const [filter, setFilter] = useState<Filter>("attention");
   const [text, setText] = useState("");
   const [q, setQ] = useState("");
@@ -44,35 +60,36 @@ export default function Accounts({ id, meta }: { id?: string; meta: Meta }) {
   const wide = window.matchMedia("(min-width: 861px)").matches;
   const shown = id ?? (wide ? rows[0]?.id : undefined);
   const c = list.data?.counts ?? {};
+  useEffect(() => { if (c.attention !== undefined) onCount(c.attention); }, [c.attention, onCount]);
   const options: [Filter, string][] = [["attention", "Needs attention"], ["all", "All"], ["active", "Active"], ["trialing", "Trial"], ["past_due", "Overdue"], ["canceled", "Cancelled"], ["free", "Free"]];
 
   return (
-    <div className={`split tray ${id ? "has-detail" : ""}`}>
-      <section className="list" aria-label="Accounts">
-        <div className="list-head">
-          <h1>Accounts</h1>
-          <input ref={search} type="search" placeholder="Search" aria-label="Search accounts" aria-keyshortcuts="/" value={text} onChange={(e) => setText(e.target.value)} />
-          <select aria-label="Show" value={filter} disabled={!!q} onChange={(e) => setFilter(e.target.value as Filter)}>
-            {options.map(([v, t]) => <option key={v} value={v}>{t}{c[v] !== undefined ? ` (${int(c[v])})` : ""}</option>)}
-          </select>
-        </div>
-        {list.error && !list.data ? <Failed error={list.error} retry={list.reload} /> : !list.data ? <Loading rows={10} /> : rows.length === 0 ? <Empty>{q ? `No account matches "${q}".` : "Nothing here."}</Empty> : (
-          <ul className="rows">
-            {rows.map((r) => (
-              <li key={r.id}>
-                <a href={`#accounts/${r.id}`} aria-current={r.id === shown ? "true" : undefined}>
-                  <b>{r.name}</b><span className="right">{r.status === "trialing" ? "Trial" : r.status === "canceled" ? "Cancelled" : PLAN[r.plan]}</span>
-                  <span className={r.reason === "past_due" || r.reason === "token_reuse" ? "bad" : ""}>{r.reason ? REASON[r.reason](r) : r.email}</span>
-                </a>
-              </li>
-            ))}
-            {more && <li><button className="btn wide" onClick={loadMore}>Show more</button></li>}
-          </ul>
-        )}
-      </section>
-      <section className="detail" aria-label="Account">
-        {shown ? <Account key={shown} id={shown} meta={meta} onChange={list.reload} /> : list.data && <Empty>Pick an account.</Empty>}
-      </section>
+    <div className={`page accounts ${id ? "has-detail" : ""}`}>
+      <Head title="Accounts" sub={c.attention === undefined ? undefined : c.attention ? `${plural(c.attention, "account")} to look at` : "Nothing needs you"}>
+        <div className="search"><Icon name="search" /><input ref={search} type="search" placeholder="Name or email" aria-label="Search accounts" aria-keyshortcuts="/" value={text} onChange={(e) => setText(e.target.value)} /></div>
+      </Head>
+      <Overview counts={c} />
+      <div className="filters"><Segmented label="Show" value={filter} disabled={!!q} onChange={setFilter} options={options.map(([v, t]) => [v, <>{t}{c[v] !== undefined && <small>{int(c[v])}</small>}</>])} /></div>
+      <div className="split">
+        <section className="card flush list-card" aria-label="Accounts">
+          {list.error && !list.data ? <Failed error={list.error} retry={list.reload} /> : !list.data ? <Loading rows={12} /> : rows.length === 0 ? <Empty>{q ? `No account matches "${q}".` : "Nothing here."}</Empty> : (
+            <ul className="rows">
+              {rows.map((r) => (
+                <li key={r.id}>
+                  <a href={`#accounts/${r.id}`} aria-current={r.id === shown ? "true" : undefined}>
+                    <span className="avatar" aria-hidden="true">{initials(r.name)}</span>
+                    <span className="t"><span className="line"><b>{r.name}</b><span className="muted small">{r.status === "trialing" ? "Trial" : r.status === "canceled" ? "Cancelled" : PLAN[r.plan]}</span></span>{r.reason ? <Pill tone={toneOf(r)}>{REASON[r.reason](r)}</Pill> : <span className="muted small">{r.email}</span>}</span>
+                  </a>
+                </li>
+              ))}
+              {more && <li className="more"><button className="btn wide" onClick={loadMore}>Show more</button></li>}
+            </ul>
+          )}
+        </section>
+        <section className="detail" aria-label="Account">
+          {shown ? <Account key={shown} id={shown} meta={meta} onChange={list.reload} /> : <div className="card">{list.data ? <Empty icon="accounts">Pick an account.</Empty> : <Loading rows={12} />}</div>}
+        </section>
+      </div>
     </div>
   );
 }
@@ -81,16 +98,16 @@ const sourceText = (s: Source) =>
   s.from === "plan" ? PLAN[s.plan] : s.from === "none" ? `Needs ${PLAN[s.needs]}` : `${s.reason}${s.until ? `, until ${day(s.until)}` : ""}`;
 const BASIS: Record<Access["basis"], string> = { free: "", trial: "Trial", paid: "Paid", grace: "Grace period", comp: "At no charge" };
 
-function headline(d: Detail): { text: string; bad?: boolean } {
+function headline(d: Detail): { text: string; tone: Tone } {
   const a = d.account;
-  if (a.status === "past_due") return { text: `Payment overdue. Access ends ${a.grace_ends_at ? day(a.grace_ends_at) : "soon"}.`, bad: true };
-  if (a.status === "trialing") return { text: `Pro trial, ends ${day(a.trial_ends_at!)}` };
+  if (a.status === "past_due") return { text: `Payment overdue. Access ends ${a.grace_ends_at ? day(a.grace_ends_at) : "soon"}.`, tone: "bad" };
+  if (a.status === "trialing") return { text: `Pro trial, ends ${day(a.trial_ends_at!)}`, tone: "warn" };
   if (a.status === "active") {
-    if (a.cancel_at_period_end) return { text: `${PLAN[a.plan]}, cancels ${day(d.usage.end)}` };
-    if (a.pending_plan) return { text: `${PLAN[a.plan]}, moves to ${PLAN[a.pending_plan]} on ${day(d.usage.end)}` };
-    return { text: `${PLAN[a.plan]}, renews ${day(d.usage.end)}` };
+    if (a.cancel_at_period_end) return { text: `${PLAN[a.plan]}, cancels ${day(d.usage.end)}`, tone: "warn" };
+    if (a.pending_plan) return { text: `${PLAN[a.plan]}, moves to ${PLAN[a.pending_plan]} on ${day(d.usage.end)}`, tone: "warn" };
+    return { text: `${PLAN[a.plan]}, renews ${day(d.usage.end)}`, tone: "good" };
   }
-  return { text: a.status === "canceled" ? "Cancelled, on Free" : "Free" };
+  return { text: a.status === "canceled" ? "Cancelled, on Free" : "Free", tone: "" };
 }
 
 function Account({ id, meta, onChange }: { id: string; meta: Meta; onChange: () => void }) {
@@ -121,8 +138,8 @@ function Account({ id, meta, onChange }: { id: string; meta: Meta; onChange: () 
     } finally { setBusy(false); }
   }, [d, base, setData, onChange, toast, reload]);
 
-  if (error && !d) return <><Back /><Failed error={error} retry={reload} /></>;
-  if (!d) return <Loading rows={12} />;
+  if (error && !d) return <div className="card"><Back /><Failed error={error} retry={reload} /></div>;
+  if (!d) return <div className="card"><Loading rows={14} /></div>;
   const a = d.account, now = Date.parse(a.now), when = at === null ? now : Math.max(now, at);
   const seg = d.forecast.filter((s) => Date.parse(s.from) <= when).at(-1) ?? d.forecast[0];
   const moved = when > now;
@@ -134,114 +151,122 @@ function Account({ id, meta, onChange }: { id: string; meta: Meta; onChange: () 
   const used = seg.periodStart === d.usage.start && when < Date.parse(d.usage.end) ? d.usage.used : null;
   const active = d.grants.filter((g) => !g.revoked_at);
 
+  const next = d.steps[0];
+  const included = seg.access.included;
+  const live = d.rules.filter((r) => !r.revoked_at);
   return (
     <article className="account">
-      <Back />
-      <header className="account-head">
-        <div>
-          <h2>{a.business_name ?? a.email}</h2>
-          <p className={h.bad ? "bad" : ""}>{h.text}</p>
-          <p className="sub">{a.business_name && <span>{a.email}</span>}<span>{a.region}</span>{d.partner && <span>via {d.partner.name}</span>}{a.balance_cents > 0 && <span>{aud(a.balance_cents)} credit</span>}{a.card === "declined" && a.status !== "past_due" && <span>Card declines</span>}</p>
-        </div>
-        <div className="actions">
-          {demo && moved && <button className="btn primary" disabled={busy} onClick={() => act("/clock", { to: new Date(when).toISOString() }, `Clock moved to ${day(when)}`)}>Run to {day(when)}</button>}
-          {demo && (a.status === "past_due"
-            ? <button className={`btn ${moved ? "" : "primary"}`} disabled={busy} onClick={() => act("/card", { card: "ok" }, "Overdue invoice paid")}>Collect payment</button>
-            : <button className={`btn ${moved ? "" : "primary"}`} disabled={busy} onClick={() => setOpen("plan")}>Change plan</button>)}
-          <button className={`btn ${demo || moved ? "" : "primary"}`} disabled={busy} onClick={() => setOpen("rule")}>Add exception</button>
-          <Menu label="More">
-            {(a.status === "trialing" || a.status === "past_due") && <button onClick={() => act("/extend", { days: 7 }, "7 days added")}>Give 7 more days</button>}
-            {demo && a.card === "declined" && a.status !== "past_due" && <button onClick={() => act("/card", { card: "ok" }, "Card accepted")}>Accept the card</button>}
-            {demo && a.card === "ok" && running && <button onClick={() => act("/card", { card: "declined" }, "The next charge will be declined")}>Decline the next charge</button>}
-            {demo && running && <button onClick={() => act("/cancel", { cancel: !a.cancel_at_period_end }, a.cancel_at_period_end ? "Subscription kept" : `Cancels ${day(d.usage.end)}`)}>{a.cancel_at_period_end ? "Keep subscription" : "Cancel at period end"}</button>}
-            <a href={`#requests/account:${id}`}>Show requests</a>
-            {active.length > 0 && <button onClick={() => act("/grants/revoke", {}, `${plural(active.length, "session")} ended`)}>End all sessions</button>}
-          </Menu>
-        </div>
-      </header>
+      <section className="card main-card">
+        <Back />
+        <header className="account-head">
+          <span className="avatar lg" aria-hidden="true">{initials(a.business_name ?? a.email)}</span>
+          <div className="who">
+            <h2>{a.business_name ?? a.email}</h2>
+            <p className="meta">{a.business_name && <span>{a.email}</span>}<span>{a.region}</span>{d.partner && <span>via {d.partner.name}</span>}{a.balance_cents > 0 && <span>{aud(a.balance_cents)} credit</span>}</p>
+          </div>
+          <div className="actions">
+            {demo && (a.status === "past_due"
+              ? <button className="btn primary" disabled={busy} onClick={() => act("/card", { card: "ok" }, "Overdue invoice paid")}>Collect payment</button>
+              : <button className="btn primary" disabled={busy} onClick={() => setOpen("plan")}>Change plan</button>)}
+            <button className={`btn ${demo ? "" : "primary"}`} disabled={busy} onClick={() => setOpen("rule")}>Add exception</button>
+            <Menu label={<><span className="sr">More</span><Icon name="more" /></>}>
+              {(a.status === "trialing" || a.status === "past_due") && <button onClick={() => act("/extend", { days: 7 }, "7 days added")}><Icon name="calendar" />Give 7 more days</button>}
+              {demo && a.card === "declined" && a.status !== "past_due" && <button onClick={() => act("/card", { card: "ok" }, "Card accepted")}><Icon name="card" />Accept the card</button>}
+              {demo && a.card === "ok" && running && <button onClick={() => act("/card", { card: "declined" }, "The next charge will be declined")}><Icon name="card" />Decline the next charge</button>}
+              {demo && running && <button onClick={() => act("/cancel", { cancel: !a.cancel_at_period_end }, a.cancel_at_period_end ? "Subscription kept" : `Cancels ${day(d.usage.end)}`)}><Icon name={a.cancel_at_period_end ? "check" : "ban"} />{a.cancel_at_period_end ? "Keep subscription" : "Cancel at period end"}</button>}
+              <a href={`#requests/account:${id}`}><Icon name="requests" />Show requests</a>
+              {active.length > 0 && <button onClick={() => act("/grants/revoke", {}, `${plural(active.length, "session")} ended`)}><Icon name="signout" />End all sessions</button>}
+            </Menu>
+          </div>
+        </header>
+        <div className="pills"><Pill tone={h.tone} icon={h.tone === "bad" ? "alert" : undefined}>{h.text}</Pill>{a.card === "declined" && a.status !== "past_due" && <Pill tone="warn" icon="card">Card declines</Pill>}{a.test_clock && <><Pill tone="accent" icon="clock">Test clock: {day(a.test_clock)}</Pill><button className="btn sm" disabled={busy} onClick={() => act("/clock", {}, "Back to today", "DELETE")}><Icon name="reset" />Reset</button></>}</div>
+        <Track d={d} at={when} onMove={(t) => setAt(t <= now ? null : t)} />
+      </section>
 
-      {a.test_clock && (
-        <div className="clock"><span>Test clock: {day(a.test_clock)}. Nothing here reaches revenue or the meter.</span><button className="btn" disabled={busy} onClick={() => act("/clock", {}, "Back to today", "DELETE")}>Reset</button></div>
-      )}
-
-      <Track d={d} at={when} onMove={(t) => setAt(t <= now ? null : t)} />
-
-      <div className="cols">
-        <section>
-          <div className="section-head"><h3>Access {moved ? `on ${day(when)}` : "now"}</h3>{moved && <button className="link" onClick={() => setAt(null)}>Back to now</button>}</div>
-          <table className="plain access">
+      <div className="grid g2 top">
+        <Card title={`Access ${moved ? `on ${day(when)}` : "now"}`} icon="shield" flush end={<Pill tone="accent">{PLAN[seg.access.plan]}</Pill>}>
+          <div className="allowance">
+            <div><b className="num">{used === null ? int(included) : `${int(used)} / ${int(included)}`}</b><span className="muted">{creditsLeft ? `${int(creditsLeft)} extra` : seg.access.hardCap ? "Stops at the limit" : `Then ${meta.plans.find((p) => p.id === seg.access.billedPlan)?.overageCentsPerCall}c each`}</span></div>
+            <div className={`bar ${used !== null && used > included ? "over" : ""}`}><i style={{ width: `${Math.min(100, ((used ?? 0) / (included || 1)) * 100)}%` }} /></div>
+          </div>
+          <table className="access"><caption className="sr">Features</caption>
             <tbody>
-              <tr><th scope="row">Plan</th><td>{PLAN[seg.access.plan]}</td><td>{BASIS[seg.access.basis]}</td></tr>
-              <tr><th scope="row">Calls</th><td className="num">{used === null ? int(seg.access.included) : `${int(used)} / ${int(seg.access.included)}`}</td><td>{creditsLeft ? `${int(creditsLeft)} extra` : seg.access.hardCap ? "Stops at the limit" : `Then ${meta.plans.find((p) => p.id === seg.access.billedPlan)?.overageCentsPerCall}c each`}</td></tr>
               {(Object.keys(FEATURE) as Feature[]).map((f) => {
                 const v = seg.access.features[f], was = d.access.features[f].allowed;
-                return <tr key={f} className={moved && was !== v.allowed ? "changed" : ""}><th scope="row">{FEATURE[f]}</th><td className={v.allowed ? "yes" : "no"}>{v.allowed ? "Yes" : "No"}</td><td>{sourceText(v.source)}</td></tr>;
+                return <tr key={f} className={moved && was !== v.allowed ? "changed" : ""}><th scope="row"><div><span className={`tick ${v.allowed ? "yes" : ""}`}><Icon name={v.allowed ? "check" : "x"} /><span className="sr">{v.allowed ? "Yes" : "No"}</span></span>{FEATURE[f]}</div></th><td>{sourceText(v.source)}</td></tr>;
               })}
             </tbody>
           </table>
-        </section>
-        <section>
-          <div className="section-head"><h3>Coming up</h3></div>
-          {d.steps.length === 0 ? <p className="none">Nothing in the next 60 days.</p> : (
-            <ol className="steps">
-              {d.steps.map((s, i) => {
-                const t = Date.parse(s.at);
-                return <li key={i} className={moved && t <= when ? "past" : ""}><button onClick={() => setAt(Math.min(t + 3600_000, Date.parse(d.forecast.at(-1)!.to)))}><span className="num">{day(s.at)}</span><span>{s.detail}</span><span className="num">{s.invoice ? aud(s.invoice.totalCents) : ""}</span></button></li>;
-              })}
-            </ol>
+        </Card>
+        <div className="grid">
+          <section className="card hero next">
+            {moved ? (
+              <><Pill icon="clock">{day(when)}</Pill><p className="big">{PLAN[seg.access.plan]}</p><p className="muted">{[BASIS[seg.access.basis], `${int(included)} calls`].filter(Boolean).join(", ")}</p>
+                <div className="actions">{demo && <button className="btn" disabled={busy} onClick={() => act("/clock", { to: new Date(when).toISOString() }, `Clock moved to ${day(when)}`)}><Icon name="play" />Run to {day(when)}</button>}<button className="btn ghost" onClick={() => setAt(null)}>Back to now</button></div></>
+            ) : next ? (
+              <><Pill icon="calendar">Next, {day(next.at)}</Pill><p className="big">{next.detail}</p>{next.invoice && <p className="muted num">{aud(next.invoice.totalCents)}</p>}
+                <div className="actions"><button className="btn" onClick={() => setAt(Math.min(Date.parse(next.at) + 3600_000, Date.parse(d.forecast.at(-1)!.to)))}>See {day(next.at)}<Icon name="right" /></button></div></>
+            ) : <><Pill icon="calendar">Next 60 days</Pill><p className="big">Nothing due</p><p className="muted">{`${int(included)} calls a month`}</p></>}
+          </section>
+          {d.steps.length > 1 && (
+            <Card title="Coming up" icon="calendar" flush>
+              <ol className="steps">
+                {d.steps.map((s, i) => {
+                  const t = Date.parse(s.at);
+                  return <li key={i} className={moved && t <= when ? "past" : ""}><button onClick={() => setAt(Math.min(t + 3600_000, Date.parse(d.forecast.at(-1)!.to)))}><span className="date num">{day(s.at)}</span><span>{s.detail}</span><span className="num">{s.invoice ? aud(s.invoice.totalCents) : ""}</span></button></li>;
+                })}
+              </ol>
+            </Card>
           )}
-          {d.rules.filter((r) => !r.revoked_at).length > 0 && (
-            <>
-              <div className="section-head"><h3>Exceptions</h3></div>
-              <ul className="plain-list">
-                {d.rules.filter((r) => !r.revoked_at).map((r) => {
+          {live.length > 0 && (
+            <Card title="Exceptions" icon="gift" flush>
+              <ul className="list">
+                {live.map((r) => {
                   const over = !!r.ends_at && Date.parse(r.ends_at) <= now;
-                  return <li key={r.id}><div><b>{ruleText(r)}</b><span>{r.reason}{r.ends_at ? `, ${over ? "ended" : "until"} ${day(r.ends_at)}` : ""}</span></div>{!over && <button className="link" disabled={busy} onClick={() => act(`/rules/${r.id}/end`, {}, "Exception ended")}>End</button>}</li>;
+                  return <li key={r.id}><div className="t"><b>{ruleText(r)}</b><span>{r.reason}{r.ends_at ? `, ${over ? "ended" : "until"} ${day(r.ends_at)}` : ""}</span></div>{!over && <button className="btn sm" disabled={busy} onClick={() => act(`/rules/${r.id}/end`, {}, "Exception ended")}>End</button>}</li>;
                 })}
               </ul>
-            </>
+            </Card>
           )}
-        </section>
+        </div>
       </div>
 
-      <div className="cols">
-        <section>
-          <div className="section-head"><h3>Invoices</h3></div>
-          {d.invoices.length === 0 ? <p className="none">None yet.</p> : (
-            <table className="plain"><thead className="sr"><tr><th>Date</th><th>Lines</th><th>Status</th><th>Total</th></tr></thead><tbody>
-              {d.invoices.slice(0, 8).map((i) => <tr key={i.id} className={i.status === "void" ? "void" : ""}><td className="num nowrap">{day(i.created_at)}</td><td>{i.lines.map((l) => l.label).join(", ")}</td><td className={i.status === "open" ? "bad" : "dim"}>{{ paid: "Paid", open: "Unpaid", void: "Void" }[i.status]}</td><td className="num right">{aud(i.total_cents)}</td></tr>)}
-            </tbody></table>
+      <div className="grid g2 top">
+        <Card title="Invoices" icon="receipt" flush>
+          {d.invoices.length === 0 ? <Empty icon="receipt">No invoices yet.</Empty> : (
+            <ul className="list">
+              {d.invoices.slice(0, 8).map((i) => <li key={i.id} className={i.status === "void" ? "void" : ""}><div className="t"><b>{i.lines.map((l) => l.label).join(", ")}</b><span className="num">{day(i.created_at)}</span></div><div className="right"><b className="num">{aud(i.total_cents)}</b><br /><Pill tone={i.status === "open" ? "bad" : i.status === "paid" ? "good" : ""}>{{ paid: "Paid", open: "Unpaid", void: "Void" }[i.status]}</Pill></div></li>)}
+            </ul>
           )}
-        </section>
-        <section>
-          <div className="section-head"><h3>Sessions</h3></div>
-          {d.grants.length === 0 ? <p className="none">No client is connected.</p> : (
-            <ul className="plain-list">
+        </Card>
+        <Card title="Sessions" icon="plug" flush>
+          {d.grants.length === 0 ? <Empty icon="plug">No client is connected.</Empty> : (
+            <ul className="list sessions">
               {d.grants.map((g) => {
                 const reused = g.revoke_reason?.endsWith("reused");
                 return (
-                  <li key={g.id}>
-                    <div><b>{g.client}</b><span className={reused ? "bad" : ""}>{g.revoked_at ? `${reused ? "Old token used again, stopped" : "Ended"} ${ago(g.revoked_at)}` : `${g.scope === "wattle:read" ? "Read only" : "All tools"}, used ${ago(g.last_used_at ?? g.created_at)}`}</span></div>
-                    {!g.revoked_at && <button className="link" disabled={busy} onClick={() => act("/grants/revoke", { grantId: g.id }, `${g.client} session ended`)}>End</button>}
+                  <li key={g.id}><Tile tone={reused ? "bad" : g.revoked_at ? "" : "good"} icon={reused ? "alert" : "plug"} />
+                    <div className="t"><b>{g.client}</b><span>{g.revoked_at ? `${reused ? "Old token used again, stopped" : "Ended"} ${ago(g.revoked_at)}` : `${g.scope === "wattle:read" ? "Read only" : "All tools"}, used ${ago(g.last_used_at ?? g.created_at)}`}</span></div>
+                    {!g.revoked_at && <button className="btn sm" disabled={busy} onClick={() => act("/grants/revoke", { grantId: g.id }, `${g.client} session ended`)}>End</button>}
                   </li>
                 );
               })}
             </ul>
           )}
-        </section>
+        </Card>
       </div>
 
-      <section>
-        <div className="section-head"><h3>Activity</h3></div>
-        <table className="plain activity"><thead className="sr"><tr><th>Time</th><th>What</th><th>By</th><th>Action</th></tr></thead><tbody>
+      <Card title="Activity" icon="requests" flush>
+        <ul className="list activity">
           {d.activity.slice(0, 20).map((e, i) => (
-            <tr key={i} className={e.undone ? "void" : ""}>
-              <td className="num nowrap dim">{stamp(e.at)}</td><td>{e.text}</td><td className="dim">{{ console: "Console", customer: "Customer", stripe: "Stripe", system: "Billing" }[e.by] ?? e.by}</td>
-              <td className="right">{e.undone ? "Undone" : e.undo ? <button className="link" disabled={busy} onClick={() => act("/undo", { auditId: e.undo }, "Undone")}>Undo</button> : e.delivery ? <a href={`#webhooks/${e.delivery}`}>Open</a> : null}</td>
-            </tr>
+            <li key={i} className={e.undone ? "void" : ""}>
+              <Tile icon={({ console: "user", customer: "accounts", stripe: "webhook", system: "receipt" } as const)[e.by] ?? "requests"} />
+              <div className="t"><b>{e.text}</b><span>{{ console: "Console", customer: "Customer", stripe: "Stripe", system: "Billing" }[e.by] ?? e.by}, <span className="num">{stamp(e.at)}</span></span></div>
+              {e.undone ? <Pill>Undone</Pill> : e.undo ? <button className="btn sm" disabled={busy} onClick={() => act("/undo", { auditId: e.undo }, "Undone")}>Undo</button> : e.delivery ? <a className="btn sm" href={`#webhooks/${e.delivery}`}>Open</a> : null}
+            </li>
           ))}
-        </tbody></table>
-      </section>
+        </ul>
+      </Card>
 
       {open === "plan" && <PlanDialog d={d} meta={meta} base={base} onClose={() => setOpen(null)} onSubmit={async (plan, done) => { if (await act("/plan", { plan }, done)) setOpen(null); }} busy={busy} />}
       {open === "rule" && <RuleDialog onClose={() => setOpen(null)} busy={busy} onSubmit={async (body) => { if (await act("/rules", body, "Exception added")) setOpen(null); }} />}
@@ -249,7 +274,7 @@ function Account({ id, meta, onChange }: { id: string; meta: Meta; onChange: () 
   );
 }
 
-const Back = () => <a className="back" href="#accounts">Accounts</a>;
+const Back = () => <a className="back" href="#accounts"><Icon name="back" />Accounts</a>;
 
 function PlanDialog({ d, meta, base, onClose, onSubmit, busy }: { d: Detail; meta: Meta; base: string; onClose: () => void; onSubmit: (p: PlanId, done: string) => void; busy: boolean }) {
   const a = d.account, running = a.status === "active" && a.plan !== "free";
@@ -266,7 +291,7 @@ function PlanDialog({ d, meta, base, onClose, onSubmit, busy }: { d: Detail; met
         ))}
       </fieldset>
       {!p ? <Loading rows={2} /> : !same && (
-        <table className="plain"><tbody>
+        <table className="bill"><tbody>
           {p.lines.map((l) => <tr key={l.label}><td>{l.label}</td><td className="num right">{aud(l.cents)}</td></tr>)}
           {p.when === "now" ? <tr className="total"><td>Due now</td><td className="num right">{aud(p.dueNowCents)}</td></tr> : <tr><td>Starts</td><td className="right">{day(p.effectiveAt)}</td></tr>}
           <tr><td>Next invoice, {day(p.nextInvoiceAt)}</td><td className="num right">{aud(p.nextInvoiceCents)}</td></tr>

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { PLAN, api, aud, int, month as monthName, pct, plural, signedAud, useApi, type PlanId } from "../api";
-import { Chart, Failed, Loading, Segmented, useToast } from "../components/ui";
+import { Card, Chart, Failed, Head, Icon, Loading, Pill, Segmented, useToast } from "../components/ui";
 
 interface Book { proPrice: number; businessPrice: number; proIncluded: number; businessIncluded: number; proOverage: number; businessOverage: number; freeQuota: number }
 interface Input extends Book { elasticity: number; policy: "all" | "cap" | "keep"; capPct: number }
@@ -15,9 +15,9 @@ export default function Pricing({ id }: { id?: string }) {
   const tab = id === "projection" ? "projection" : "replay";
   return (
     <div className="page">
-      <header className="page-head"><h1>Pricing</h1>
+      <Head title="Pricing" sub={tab === "replay" ? "A new price book, replayed over last month" : "The next year under other assumptions"}>
         <Segmented label="View" value={tab} options={[["replay", "Existing customers"], ["projection", "Next 12 months"]]} onChange={(v) => { location.hash = v === "replay" ? "pricing" : "pricing/projection"; }} />
-      </header>
+      </Head>
       {tab === "replay" ? <ReplayView /> : <Projection />}
     </div>
   );
@@ -50,9 +50,9 @@ function ReplayView() {
     const t = setTimeout(() => api<Replay>("/api/gtm/replay", input).then((x) => { if (on) { setR(x); setFail(""); } }, (e: Error) => { if (on) setFail(e.message); }), 150);
     return () => { on = false; clearTimeout(t); };
   }, [input]);
-  if (error) return <Failed error={error} />;
-  if (fail && !r) return <div className="empty"><p>{fail}</p></div>;
-  if (!book || !input || !r) return <Loading rows={10} />;
+  if (error) return <div className="card"><Failed error={error} /></div>;
+  if (fail && !r) return <div className="card empty"><p>{fail}</p></div>;
+  if (!book || !input || !r) return <div className="card"><Loading rows={12} /></div>;
   const s = r.summary;
   const set = (patch: Partial<Input>) => setInput({ ...input, ...patch });
   const changed = Object.keys(book).some((k) => book[k as keyof Book] !== input[k as keyof Book]);
@@ -76,8 +76,9 @@ function ReplayView() {
 
   return (
     <div className="pricing">
-      <form className="levers" onSubmit={(e) => e.preventDefault()} aria-label="New prices">
-        <table className="plain"><thead><tr><th><span className="sr">Setting</span></th><th>Pro</th><th>Business</th></tr></thead><tbody>
+      <form className="card levers" onSubmit={(e) => e.preventDefault()} aria-label="New prices">
+        <div className="card-head"><h3 className="chip"><span className="ico"><Icon name="pricing" /></span>New prices</h3></div>
+        <table className="book"><thead><tr><th><span className="sr">Setting</span></th><th>Pro</th><th>Business</th></tr></thead><tbody>
           {ROWS.map((x) => <tr key={x.label}><th scope="row">{x.label}</th>{(["pro", "business"] as const).map((p) => <td key={p}><NumberInput aria-label={`${PLAN[p]} ${x.label}`} min={x.min} max={x.max} step={x.step} value={input[x[p]]} was={book[x[p]]} onChange={(n) => set({ [x[p]]: n })} /></td>)}</tr>)}
           <tr><th scope="row">Free calls</th><td colSpan={2}><NumberInput aria-label="Free calls" min={1} max={10_000} step={10} value={input.freeQuota} was={book.freeQuota} onChange={(n) => set({ freeQuota: n })} /></td></tr>
         </tbody></table>
@@ -89,30 +90,30 @@ function ReplayView() {
         {changed && <button type="button" className="btn" onClick={() => set(book)}>Today's prices</button>}
       </form>
 
-      <div className="result">
-        <p className="answer"><b className={s.changeCents < 0 ? "bad" : ""}>{signedAud(s.changeCents)}</b> a month expected, on {aud(s.todayCents, 0)} today</p>
-        <dl className="facts">
-          <div><dt>If everyone stays</dt><dd className="num">{signedAud(s.ifAllStayCents - s.todayCents)}</dd></div>
-          <div><dt>Revenue at risk</dt><dd className="num">{aud(s.atRiskCents, 0)}</dd></div>
-          <div><dt>Bills up</dt><dd className="num">{int(s.up)}</dd></div>
-          <div><dt>Bills down</dt><dd className="num">{int(s.down)}</dd></div>
-          <div><dt>Free users at the limit</dt><dd className="num">{int(r.free.nowAtCap)} → {int(r.free.newAtCap)}</dd></div>
-        </dl>
-        <div className="cols">
-          <section><div className="section-head"><h3>Change in bill</h3></div>
-            <table className="plain bins"><tbody>{s.bins.map((b) => <tr key={bin(b)}><th scope="row">{bin(b)}</th><td className="bar"><i style={{ width: `${(b.n / most) * 100}%` }} className={b.from !== null && b.from >= 0.001 ? "up" : b.to !== null && b.to <= -0.001 ? "down" : ""} /></td><td className="num right">{int(b.n)}</td></tr>)}</tbody></table>
-          </section>
-          <section><div className="section-head"><h3>Same change, earlier months</h3></div>
-            <table className="plain"><thead><tr><th>Month</th><th className="right">Accounts</th><th className="right">Expected</th><th className="right">At risk</th></tr></thead><tbody>{r.byMonth.map((m) => <tr key={m.month}><th scope="row">{monthName(m.month, true)}</th><td className="num right">{int(m.accounts)}</td><td className={`num right ${m.changeCents < 0 ? "bad" : ""}`}>{signedAud(m.changeCents)}</td><td className="num right">{aud(m.atRiskCents, 0)}</td></tr>)}</tbody></table>
-          </section>
-        </div>
-        <section>
-          <div className="section-head"><h3>Accounts</h3><button className="btn" onClick={csv}>Export CSV</button></div>
-          <div className="scroll"><table className="plain grid-table"><thead><tr><th>Account</th><th>Plan</th><th className="right">Calls</th><th className="right">Bill now</th><th className="right">New bill</th><th className="right">Change</th><th className="right">At risk</th><th>Cheaper on</th></tr></thead><tbody>
-            {r.rows.slice(0, 40).map((x) => <tr key={x.id}><td><a href={`#accounts/${x.id}`}>{x.business ?? x.email}</a></td><td>{PLAN[x.plan]}</td><td className="num right">{int(x.calls)}</td><td className="num right">{aud(x.nowCents)}</td><td className="num right">{aud(x.newCents)}</td><td className="num right">{x.changePct > 0 ? "+" : ""}{pct(x.changePct)}</td><td className="num right">{aud(x.atRiskCents)}</td><td>{x.cheaperOn ? PLAN[x.cheaperOn] : ""}</td></tr>)}
-          </tbody></table></div>
-          {r.total > 40 && <p className="none">{plural(r.total - 40, "more account")} in the export.</p>}
+      <div className="grid">
+        <section className="card hero verdict">
+          <div className="answer"><Pill icon={s.changeCents < 0 ? "down" : "up"}>Expected each month</Pill><p className="big num">{signedAud(s.changeCents)}</p><p className="muted">on {aud(s.todayCents, 0)} today</p></div>
+          <dl className="facts">
+            <div><dt>If everyone stays</dt><dd>{signedAud(s.ifAllStayCents - s.todayCents)}</dd></div>
+            <div><dt>Revenue at risk</dt><dd>{aud(s.atRiskCents, 0)}</dd></div>
+            <div><dt>Bills up, down</dt><dd>{int(s.up)}, {int(s.down)}</dd></div>
+            <div><dt>Free users at the limit</dt><dd>{int(r.free.nowAtCap)} → {int(r.free.newAtCap)}</dd></div>
+          </dl>
         </section>
+        <div className="grid g2">
+          <Card title="Change in bill" icon="bars">
+            <ol className="bins">{s.bins.map((b) => <li key={bin(b)}><b className="num">{int(b.n)}</b><i style={{ height: `${Math.max(2, (b.n / most) * 100)}%` }} className={b.from !== null && b.from >= 0.001 ? "up" : b.to !== null && b.to <= -0.001 ? "down" : ""} /><span>{bin(b)}</span></li>)}</ol>
+          </Card>
+          <Card title="Same change, earlier months" icon="calendar">
+            <ul className="months">{r.byMonth.map((m) => <li key={m.month} className="well"><div><b>{monthName(m.month, true)}</b><span className="muted small">{plural(m.accounts, "account")}, {aud(m.atRiskCents, 0)} at risk</span></div><Pill tone={m.changeCents < 0 ? "bad" : "good"}>{signedAud(m.changeCents)}</Pill></li>)}</ul>
+          </Card>
+        </div>
+        <Card title="Accounts" icon="accounts" flush end={<button className="btn sm" onClick={csv}><Icon name="download" />Export CSV</button>}>
+          <div className="scroll"><table><thead><tr><th>Account</th><th className="right">Calls</th><th className="right">Bill now</th><th className="right">New bill</th><th className="right">Change</th><th className="right">At risk</th><th>Cheaper on</th></tr></thead><tbody>
+            {r.rows.slice(0, 40).map((x) => <tr key={x.id}><td><a href={`#accounts/${x.id}`}>{x.business ?? x.email}</a><span className="sub">{PLAN[x.plan]}</span></td><td className="num right">{int(x.calls)}</td><td className="num right">{aud(x.nowCents)}</td><td className="num right">{aud(x.newCents)}</td><td className="right"><Pill tone={x.changePct > 0 ? "warn" : x.changePct < 0 ? "good" : ""}>{x.changePct > 0 ? "+" : ""}{pct(x.changePct)}</Pill></td><td className="num right">{aud(x.atRiskCents)}</td><td>{x.cheaperOn ? <Pill tone="accent">{PLAN[x.cheaperOn]}</Pill> : ""}</td></tr>)}
+          </tbody></table></div>
+          {r.total > 40 && <p className="muted small foot">{plural(r.total - 40, "more account")} in the export.</p>}
+        </Card>
       </div>
     </div>
   );
@@ -139,9 +140,9 @@ function Projection() {
     return () => { on = false; clearTimeout(t); };
   }, [levers]);
   const data = useMemo(() => res?.scenario.months.map((m, i) => ({ x: `${m.month}`, scenario: m.mrrCents, today: res.baseline.months[i].mrrCents })) ?? [], [res]);
-  if (init.error) return <Failed error={init.error} retry={init.reload} />;
-  if (!levers || !res || !init.data) return <Loading rows={10} />;
-  const a = res.baseline.summary, b = res.scenario.summary, was = init.data.levers;
+  if (init.error) return <div className="card"><Failed error={init.error} retry={init.reload} /></div>;
+  if (!levers || !res || !init.data) return <div className="card"><Loading rows={12} /></div>;
+  const a = res.baseline.summary, b = res.scenario.summary, was = init.data.levers, gain = b.month12MrrCents - a.month12MrrCents;
   const lines: [string, string, string][] = [
     ["Monthly revenue, month 12", aud(a.month12MrrCents, 0), aud(b.month12MrrCents, 0)], ["Paying accounts, month 12", int(a.month12Paying), int(b.month12Paying)],
     ["Install to paid", pct(a.installToPaid, 1), pct(b.installToPaid, 1)], ["Revenue per account", aud(a.arpaCents), aud(b.arpaCents)],
@@ -149,17 +150,21 @@ function Projection() {
   ];
   return (
     <div className="pricing">
-      <form className="levers" onSubmit={(e) => e.preventDefault()} aria-label="Assumptions">
+      <form className="card levers" onSubmit={(e) => e.preventDefault()} aria-label="Assumptions">
+        <div className="card-head"><h3 className="chip"><span className="ico"><Icon name="sliders" /></span>Assumptions</h3></div>
         {SLIDERS.map(([k, label, min, max, step, fmt]) => (
           <label className="field" key={k}><span>{label} <b className={`num ${levers[k] !== was[k] ? "edited" : ""}`}>{fmt(levers[k])}</b></span>
             <input type="range" aria-label={label} aria-valuetext={fmt(levers[k])} min={min} max={max} step={step} value={levers[k]} onChange={(e) => setLevers({ ...levers, [k]: Number(e.target.value) })} /></label>
         ))}
         {SLIDERS.some(([k]) => levers[k] !== was[k]) && <button type="button" className="btn" onClick={() => setLevers(was)}>Reset</button>}
       </form>
-      <div className="result">
-        <p className="answer">{Math.abs(b.month12MrrCents - a.month12MrrCents) < 100 ? <><b>{aud(b.month12MrrCents, 0)}</b> a month in month 12</> : <><b className={b.month12MrrCents < a.month12MrrCents ? "bad" : ""}>{signedAud(b.month12MrrCents - a.month12MrrCents)}</b> a month in month 12</>}</p>
-        <Chart kind="lines" title="Monthly revenue by month" data={data} fmt={(n) => aud(n, 0)} height={260} series={[{ key: "scenario", label: "New", color: "var(--c1)" }, { key: "today", label: "Today's prices", color: "var(--c3)", dashed: true }]} />
-        <table className="plain"><thead><tr><th><span className="sr">Measure</span></th><th className="right">Today</th><th className="right">New</th></tr></thead><tbody>{lines.map(([k, x, y]) => <tr key={k}><th scope="row">{k}</th><td className="num right">{x}</td><td className="num right">{y}</td></tr>)}</tbody></table>
+      <div className="grid">
+        <section className="card hero verdict">
+          <div className="answer"><Pill icon="calendar">Month 12</Pill><p className="big num">{aud(b.month12MrrCents, 0)}</p><p className="muted">{Math.abs(gain) < 100 ? "a month, at today's prices" : `a month, ${signedAud(gain)} against today's prices`}</p></div>
+          <dl className="facts">{lines.slice(1, 5).map(([k, , y]) => <div key={k}><dt>{k}</dt><dd>{y}</dd></div>)}</dl>
+        </section>
+        <Card title="Monthly revenue" icon="growth"><Chart kind="lines" title="Monthly revenue by month" data={data} fmt={(n) => aud(n, 0)} height={280} series={[{ key: "scenario", label: "New", color: "var(--c1)" }, { key: "today", label: "Today's prices", color: "var(--muted)", dashed: true }]} /></Card>
+        <Card title="Compared" icon="scale" flush><div className="scroll"><table><thead><tr><th>Measure</th><th className="right">Today</th><th className="right">New</th></tr></thead><tbody>{lines.map(([k, x, y]) => <tr key={k}><td>{k}</td><td className="num right muted">{x}</td><td className="num right"><b>{y}</b></td></tr>)}</tbody></table></div></Card>
       </div>
     </div>
   );
