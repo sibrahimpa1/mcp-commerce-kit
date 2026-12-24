@@ -21,15 +21,27 @@ export class DB {
   exec(sql: string) {
     this.raw.exec(sql);
   }
-  /** Wrap fn in BEGIN/COMMIT, rolling back on error (same shape as better-sqlite3). */
-  transaction<A extends unknown[]>(fn: (...args: A) => void) {
-    return (...args: A) => {
-      this.raw.exec("BEGIN");
+  private depth = 0;
+  /**
+   * Wrap fn in a transaction, rolling back on error (same shape as
+   * better-sqlite3). IMMEDIATE takes the write lock up front, so a read inside
+   * the transaction can't go stale before the write that depends on it. Nested
+   * calls become savepoints.
+   */
+  transaction<A extends unknown[], R>(fn: (...args: A) => R) {
+    return (...args: A): R => {
+      const depth = this.depth;
+      this.raw.exec(depth === 0 ? "BEGIN IMMEDIATE" : `SAVEPOINT sp_${depth}`);
+      this.depth = depth + 1;
       try {
-        fn(...args);
-        this.raw.exec("COMMIT");
+        const out = fn(...args);
+        this.raw.exec(depth === 0 ? "COMMIT" : `RELEASE sp_${depth}`);
+        this.depth = depth;
+        return out;
       } catch (e) {
-        this.raw.exec("ROLLBACK");
+        this.depth = depth;
+        // SQLite may already have rolled back by itself (disk full, for one); keep the first error.
+        try { this.raw.exec(depth === 0 ? "ROLLBACK" : `ROLLBACK TO sp_${depth}; RELEASE sp_${depth}`); } catch { /* nothing left to undo */ }
         throw e;
       }
     };
@@ -177,13 +189,105 @@ CREATE TABLE IF NOT EXISTS revenue_months (
 );
 `;
 
+/**
+ * Schema changes after the first release. Each entry runs once, in order, and
+ * is recorded in PRAGMA user_version, so an existing database upgrades in place.
+ */
+const MIGRATIONS: string[] = [
+  // 1: OAuth grants, event ordering, metering outbox, invoice counter.
+  `
+  CREATE TABLE oauth_grants (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts(id),
+    client_id TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT,
+    revoked_at TEXT,
+    revoke_reason TEXT
+  );
+  CREATE INDEX oauth_grants_account ON oauth_grants(account_id);
+  ALTER TABLE tokens ADD COLUMN grant_id TEXT;
+  ALTER TABLE auth_codes ADD COLUMN grant_id TEXT;
+  ALTER TABLE oauth_clients ADD COLUMN fetched_at TEXT;
+  INSERT INTO oauth_grants (id, account_id, client_id, scope, created_at)
+    SELECT 'grt_' || lower(hex(randomblob(8))), account_id, client_id, MAX(scope), strftime('%Y-%m-%dT%H:%M:%fZ','now')
+    FROM tokens GROUP BY account_id, client_id;
+  UPDATE tokens SET grant_id = (SELECT g.id FROM oauth_grants g WHERE g.account_id = tokens.account_id AND g.client_id = tokens.client_id);
+  CREATE INDEX tokens_grant ON tokens(grant_id);
+
+  ALTER TABLE accounts ADD COLUMN stripe_event_at INTEGER;
+  ALTER TABLE accounts ADD COLUMN period_end TEXT;
+  ALTER TABLE accounts ADD COLUMN grace_ends_at TEXT;
+  ALTER TABLE accounts ADD COLUMN ended_subscription_id TEXT;
+  ALTER TABLE accounts ADD COLUMN invoice_seq INTEGER NOT NULL DEFAULT 0;
+  UPDATE accounts SET invoice_seq = COALESCE((SELECT MAX(CAST(substr(number, 5) AS INTEGER)) FROM invoices i WHERE i.account_id = accounts.id AND i.status = 'final'), 0);
+
+  -- One row per arrival, including rejected and repeated ones. webhook_events stays the idempotency key.
+  CREATE TABLE webhook_deliveries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id TEXT,
+    type TEXT NOT NULL,
+    account_id TEXT,
+    event_created INTEGER,
+    received_at TEXT NOT NULL,
+    source TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    detail TEXT,
+    payload TEXT,
+    replay_of INTEGER
+  );
+  CREATE INDEX webhook_deliveries_event ON webhook_deliveries(event_id);
+
+  -- Outbox for Stripe meter events: written before the call, so a retry reuses the same identifier.
+  CREATE TABLE meter_batches (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts(id),
+    day TEXT NOT NULL,
+    usage_at TEXT NOT NULL,
+    calls INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','sent','held','no_customer','partner')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    next_attempt_at TEXT NOT NULL,
+    first_attempt_at TEXT,
+    created_at TEXT NOT NULL,
+    sent_at TEXT
+  );
+  CREATE INDEX meter_batches_state ON meter_batches(state, next_attempt_at);
+  CREATE INDEX meter_batches_account_day ON meter_batches(account_id, day);
+  ALTER TABLE usage_events ADD COLUMN batch_id TEXT;
+  CREATE INDEX usage_unbatched ON usage_events(account_id) WHERE billable = 1 AND reported = 0;
+  `,
+];
+
 export function openDb(path: string): DB {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const db = new DB(new DatabaseSync(path));
   if (path !== ":memory:") db.exec("PRAGMA journal_mode = WAL");
+  db.exec("PRAGMA busy_timeout = 5000");
   db.exec("PRAGMA foreign_keys = ON");
   db.exec(SCHEMA);
+  migrate(db);
   return db;
 }
 
+export function migrate(db: DB) {
+  const at = (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+  for (let v = at; v < MIGRATIONS.length; v++) {
+    db.transaction(() => {
+      db.exec(MIGRATIONS[v]);
+      db.exec(`PRAGMA user_version = ${v + 1}`);
+    })();
+  }
+}
+
 export const nowIso = () => new Date().toISOString();
+
+/** Drop what has no further use: expired credentials, and webhook payloads after 30 days. */
+export function prune(db: DB, now = Date.now()) {
+  const sec = Math.floor(now / 1000);
+  db.prepare("DELETE FROM auth_codes WHERE expires_at < ?").run(sec - 86_400);
+  db.prepare("DELETE FROM tokens WHERE expires_at < ?").run(sec);
+  db.prepare("UPDATE webhook_deliveries SET payload = NULL WHERE payload IS NOT NULL AND received_at < ?").run(new Date(now - 30 * 86_400_000).toISOString());
+}

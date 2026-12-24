@@ -96,7 +96,7 @@ async function run() {
   bridge.onsizechange = ({ height }) => { if (height) frame.style.height = `${Math.min(height + 4, 1200)}px`; };
   bridge.onupdatemodelcontext = async (p: any) => {
     const text = p?.content?.[0]?.text;
-    if (text) log("tool", `<span class="faint">View → model context:</span> ${text}`);
+    if (text) log("tool", "").textContent = `View to model: ${text}`;
     return {};
   };
   bridge.oninitialized = async () => {

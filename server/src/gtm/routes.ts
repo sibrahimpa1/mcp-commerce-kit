@@ -1,5 +1,6 @@
 import { Router, json, type NextFunction, type Request, type Response } from "express";
 import { z } from "zod";
+import { rateLimit, safeEqual, sameOriginOnly } from "../http.js";
 import type { Config } from "../config.js";
 import type { DB } from "../db.js";
 import type { BillingProvider } from "../billing/stripe.js";
@@ -65,10 +66,11 @@ const LeversSchema = z.object({
 export function gtmRouter(cfg: Config, db: DB, billing: BillingProvider): Router {
   const r = Router();
   const admin = (req: Request, res: Response, next: NextFunction) => {
-    if (!cfg.adminKey || req.header("x-admin-key") === cfg.adminKey) return next();
+    if (!cfg.adminKey || safeEqual(req.header("x-admin-key"), cfg.adminKey)) return next();
     res.status(401).json({ error: "admin key required" });
   };
-  r.use("/api/gtm", admin, json());
+  r.use("/api", rateLimit(600), sameOriginOnly);
+  r.use("/api/gtm", admin, json({ limit: "32kb" }));
 
   r.get("/api/plans", (_req, res) => res.json({ plans: Object.values(PLANS), trialDays: TRIAL_DAYS, partner: PARTNER_DEFAULTS, currency: "AUD", pricesIncludeGst: true }));
   r.get("/api/gtm/overview", (_req, res) => res.json({ ...m.overview(db), billingMode: billing.mode, mcpUrl: cfg.mcpUrl }));
@@ -97,9 +99,9 @@ export function gtmRouter(cfg: Config, db: DB, billing: BillingProvider): Router
   r.post("/api/gtm/demo-partner", (req, res) => {
     const model = req.body?.model === "referral" ? "referral" : "reseller";
     const { partner, apiKey } = createPartner(db, {
-      name: String(req.body?.name ?? "Demo Agency"),
+      name: String(req.body?.name ?? "Demo Agency").slice(0, 80),
       model,
-      whiteLabelName: model === "reseller" ? String(req.body?.whiteLabelName ?? "Demo Agency Assistant") : undefined,
+      whiteLabelName: model === "reseller" ? String(req.body?.whiteLabelName ?? "Demo Agency Assistant").slice(0, 80) : undefined,
     });
     res.status(201).json({ partner, apiKey, note: "Shown once. Use as: Authorization: Bearer <apiKey> on /partner/v1/*" });
   });

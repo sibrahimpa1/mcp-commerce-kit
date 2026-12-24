@@ -5,6 +5,7 @@ import { nowIso, type DB } from "../db.js";
 import { createAccount, findAccountByEmail, getAccount, monthKey, setPlan, trackFunnel, type Account } from "../accounts.js";
 import { PLANS, PARTNER_DEFAULTS, exGst, type PlanId } from "../billing/plans.js";
 import { recordRevenue } from "../billing/stripe.js";
+import { rateLimit } from "../http.js";
 import type { Config } from "../config.js";
 
 /**
@@ -27,6 +28,10 @@ export interface Partner {
   created_at: string;
 }
 
+/** Everything except the key hash, which must never reach a response. */
+const PUBLIC_COLUMNS = "id, name, model, white_label_name, wholesale_discount, rev_share, region, created_at";
+const CLIENT_COLUMNS = "id, email, business_name, plan, status, region, channel, trial_ends_at, created_at";
+
 const hashKey = (k: string) => createHash("sha256").update(k).digest("hex");
 
 export function createPartner(
@@ -42,12 +47,12 @@ export function createPartner(
     id, p.name, p.model, hashKey(apiKey), p.whiteLabelName ?? null,
     PARTNER_DEFAULTS.wholesaleDiscount, PARTNER_DEFAULTS.revShare, p.region ?? "AU", p.synthetic ? 1 : 0, nowIso(),
   );
-  return { partner: db.prepare("SELECT * FROM partners WHERE id = ?").get(id) as Partner, apiKey };
+  return { partner: db.prepare(`SELECT ${PUBLIC_COLUMNS} FROM partners WHERE id = ?`).get(id) as Partner, apiKey };
 }
 
 export function partnerFromKey(db: DB, apiKey: string | undefined): Partner | undefined {
   if (!apiKey) return undefined;
-  return db.prepare("SELECT * FROM partners WHERE api_key_hash = ?").get(hashKey(apiKey)) as Partner | undefined;
+  return db.prepare(`SELECT ${PUBLIC_COLUMNS} FROM partners WHERE api_key_hash = ?`).get(hashKey(apiKey)) as Partner | undefined;
 }
 
 /** Name the end user sees: on the consent screen, in serverInfo and in tool text. */
@@ -88,12 +93,12 @@ const ProvisionSchema = z.object({
   email: z.email(),
   businessName: z.string().min(1).max(120),
   plan: z.enum(["free", "pro", "business"]).default("free"),
-  region: z.string().length(2).default("AU"),
+  region: z.enum(["AU", "NZ", "GB"]).default("AU"),
 });
 
 export function partnerRouter(cfg: Config, db: DB): Router {
   const r = Router();
-  r.use("/partner/v1", json());
+  r.use("/partner/v1", rateLimit(120), json({ limit: "32kb" }));
   const auth = (req: Request) => partnerFromKey(db, req.header("authorization")?.replace(/^Bearer\s+/i, ""));
 
   r.get("/partner/v1/me", (req, res) => {
@@ -110,6 +115,7 @@ export function partnerRouter(cfg: Config, db: DB): Router {
     if (!parsed.success) { res.status(400).json({ error: z.prettifyError(parsed.error) }); return; }
     const { email, businessName, plan, region } = parsed.data;
     if (findAccountByEmail(db, email)) { res.status(409).json({ error: "an account with this email already exists" }); return; }
+    const acct = db.transaction(() => {
     const acct = createAccount(db, { email, businessName, region, channel: "partner", partnerId: p.id });
     if (plan !== "free") {
       if (p.model === "reseller") {
@@ -120,8 +126,10 @@ export function partnerRouter(cfg: Config, db: DB): Router {
       }
       // Referral clients pick and pay for a plan themselves, through the normal in-chat upgrade.
     }
+    return acct;
+    })();
     res.status(201).json({
-      account: getAccount(db, acct.id),
+      account: db.prepare(`SELECT ${CLIENT_COLUMNS} FROM accounts WHERE id = ?`).get(acct.id),
       connect: {
         mcpUrl: cfg.mcpUrl,
         connectorName: p.model === "reseller" && p.white_label_name ? p.white_label_name : "Wattle",
@@ -135,13 +143,15 @@ export function partnerRouter(cfg: Config, db: DB): Router {
   r.get("/partner/v1/clients", (req, res) => {
     const p = auth(req);
     if (!p) { res.status(401).json({ error: "invalid partner key" }); return; }
-    res.json(db.prepare("SELECT id, email, business_name, plan, status, region, created_at FROM accounts WHERE partner_id = ? ORDER BY created_at DESC").all(p.id));
+    res.json(db.prepare(`SELECT ${CLIENT_COLUMNS} FROM accounts WHERE partner_id = ? ORDER BY created_at DESC`).all(p.id));
   });
 
   r.get("/partner/v1/statement", (req, res) => {
     const p = auth(req);
     if (!p) { res.status(401).json({ error: "invalid partner key" }); return; }
-    res.json(partnerStatement(db, p, String(req.query.period ?? monthKey())));
+    const period = String(req.query.period ?? monthKey());
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) { res.status(400).json({ error: "period must be YYYY-MM" }); return; }
+    res.json(partnerStatement(db, p, period));
   });
 
   return r;

@@ -33,9 +33,9 @@ const json = (data: unknown, summary: string): CallToolResult => ({
 });
 
 const LineSchema = z.object({
-  description: z.string().min(1).describe("What was sold"),
-  quantity: z.number().positive().default(1),
-  unitPrice: z.number().nonnegative().describe("Unit price in AUD"),
+  description: z.string().min(1).max(300).describe("What was sold"),
+  quantity: z.number().positive().max(1_000_000).default(1),
+  unitPrice: z.number().nonnegative().max(100_000_000).describe("Unit price in AUD"),
   priceIncludesGst: z.boolean().default(false).describe("true if unitPrice already includes GST"),
   gstFree: z.boolean().default(false).describe("GST-free supply, e.g. basic food or some medical services"),
 });
@@ -45,7 +45,8 @@ const LineSchema = z.object({
  * account, plan and brand are resolved from the access token every time, so a
  * plan change from a webhook applies on the very next tool call.
  */
-export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined): McpServer {
+export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined, scopes: readonly string[] = ["wattle:tools"]): McpServer {
+  const full = scopes.includes("wattle:tools"); // wattle:read never sees the tools that change something
   const brand = brandFor(db, account);
   const server = new McpServer(
     { name: "wattle-business-tools", title: `${brand} Business Tools`, version: "0.1.0", websiteUrl: cfg.publicUrl },
@@ -66,7 +67,7 @@ export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined
       title: "Calculate GST",
       description: "Add 10% GST to a price, or work out the GST inside a GST-inclusive price (1/11th).",
       inputSchema: z.object({
-        amount: z.number().nonnegative().describe("Amount in AUD"),
+        amount: z.number().nonnegative().max(1e12).describe("Amount in AUD"),
         mode: z.enum(["add", "extract"]).describe("add: amount excludes GST. extract: amount includes GST."),
       }),
       annotations: { readOnlyHint: true, openWorldHint: false },
@@ -87,7 +88,7 @@ export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined
       title: "Check an ABN",
       description:
         "Validate an Australian Business Number (checksum) and look it up on the business register: entity name, status and GST registration. Register data in this demo is synthetic.",
-      inputSchema: z.object({ abn: z.string().describe("11-digit ABN, spaces allowed") }),
+      inputSchema: z.object({ abn: z.string().max(40).describe("11-digit ABN, spaces allowed") }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async ({ abn }) =>
@@ -108,7 +109,7 @@ export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined
     {
       title: "Check a supplier list",
       description: "Validate up to 100 ABNs at once, e.g. a supplier list before paying invoices. Business plan.",
-      inputSchema: z.object({ abns: z.array(z.string()).min(1).max(100) }),
+      inputSchema: z.object({ abns: z.array(z.string().max(40)).min(1).max(100) }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async ({ abns }) =>
@@ -119,7 +120,7 @@ export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined
       }),
   );
 
-  registerAppTool(
+  if (full) registerAppTool(
     server,
     "create_invoice",
     {
@@ -128,10 +129,10 @@ export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined
         "Create an Australian tax invoice with GST per line, checked against ATO tax-invoice rules, and open it in an interactive editor. " +
         "Free plan invoices are drafts with a watermark; Pro removes it and can finalise and number invoices.",
       inputSchema: z.object({
-        seller: z.object({ name: z.string(), abn: z.string(), email: z.string().optional() }),
-        buyer: z.object({ name: z.string(), abn: z.string().optional(), email: z.string().optional() }),
+        seller: z.object({ name: z.string().max(200), abn: z.string().max(40), email: z.string().max(254).optional() }),
+        buyer: z.object({ name: z.string().max(200), abn: z.string().max(40).optional(), email: z.string().max(254).optional() }),
         lines: z.array(LineSchema).min(1).max(50),
-        issueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        issueDate: z.iso.date().optional(),
         dueInDays: z.number().int().min(0).max(120).default(14),
         notes: z.string().max(500).optional(),
       }),
@@ -165,14 +166,14 @@ export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined
   );
 
   // Callable from the invoice view ("Finalise" button) and by the model.
-  registerAppTool(
+  if (full) registerAppTool(
     server,
     "finalize_invoice",
     {
       title: "Finalise an invoice",
       description: "Assign the next invoice number and lock a draft invoice so it can be sent. Pro plan.",
-      inputSchema: z.object({ invoiceId: z.string() }),
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      inputSchema: z.object({ invoiceId: z.string().max(40) }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       _meta: { ui: { resourceUri: INVOICE_VIEW_URI, visibility: ["model", "app"] } },
     },
     async ({ invoiceId }) =>
@@ -185,10 +186,15 @@ export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined
         if (!inv.compliance.ok) {
           return { content: [{ type: "text", text: `Fix these first: ${inv.compliance.issues.join(" ")}` }], isError: true };
         }
-        const seq = (db.prepare("SELECT COUNT(*) AS n FROM invoices WHERE account_id = ? AND status = 'final'").get(account.id) as { n: number }).n + 1;
-        inv.number = `INV-${String(seq).padStart(4, "0")}`;
-        delete inv.watermark;
-        db.prepare("UPDATE invoices SET status = 'final', number = ?, data = ? WHERE id = ?").run(inv.number, JSON.stringify(inv), invoiceId);
+        // Finalising twice returns the same number: a tax invoice is never renumbered.
+        if (row.status !== "final") {
+          db.transaction(() => {
+            const { invoice_seq } = db.prepare("UPDATE accounts SET invoice_seq = invoice_seq + 1 WHERE id = ? RETURNING invoice_seq").get(account.id) as { invoice_seq: number };
+            inv.number = `INV-${String(invoice_seq).padStart(4, "0")}`;
+            delete inv.watermark;
+            db.prepare("UPDATE invoices SET status = 'final', number = ?, data = ? WHERE id = ?").run(inv.number, JSON.stringify(inv), invoiceId);
+          })();
+        }
         return json({ invoiceId, invoice: inv, plan: effectivePlan(getAccount(db, account.id)!), canFinalize: true, finalized: true }, `Finalised as ${inv.number}.`);
       }),
   );
@@ -211,7 +217,7 @@ export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined
           .array(
             z.object({
               kind: z.enum(["sale", "purchase"]),
-              amount: z.number().describe("GST-inclusive amount in AUD"),
+              amount: z.number().min(-1e12).max(1e12).describe("GST-inclusive amount in AUD"),
               category: z.enum(["taxable", "gst_free", "export", "input_taxed", "capital"]).default("taxable"),
             }),
           )
@@ -251,7 +257,7 @@ export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined
     },
   );
 
-  server.registerTool(
+  if (full) server.registerTool(
     "start_trial",
     {
       title: "Start a free Pro trial",
@@ -267,7 +273,7 @@ export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined
     },
   );
 
-  server.registerTool(
+  if (full) server.registerTool(
     "upgrade_plan",
     {
       title: "Get an upgrade link",

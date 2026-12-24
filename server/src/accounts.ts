@@ -15,9 +15,18 @@ export interface Account {
   stripe_subscription_id: string | null;
   trial_ends_at: string | null;
   period_start: string;
+  /** Set once Stripe (or the demo engine) has told us the billing period. */
+  period_end?: string | null;
+  /** `created` of the newest subscription event applied, in epoch seconds. */
+  stripe_event_at?: number | null;
+  ended_subscription_id?: string | null;
+  grace_ends_at?: string | null;
   synthetic: number;
   created_at: string;
 }
+
+/** How long a paid plan keeps working after a failed payment. */
+export const GRACE_DAYS = 7;
 
 export type FunnelEvent =
   | "installed"
@@ -76,8 +85,7 @@ export function effectivePlan(acct: Account, now = new Date()): PlanId {
   }
   if (acct.status === "active") return acct.plan;
   if (acct.status === "past_due") {
-    const graceEnds = new Date(acct.period_start);
-    graceEnds.setUTCDate(graceEnds.getUTCDate() + 7);
+    const graceEnds = acct.grace_ends_at ? new Date(acct.grace_ends_at) : new Date(Date.parse(acct.period_start) + GRACE_DAYS * 86_400_000);
     return now < graceEnds ? acct.plan : "free";
   }
   return "free";
@@ -111,15 +119,21 @@ export function setPlan(
   accountId: string,
   plan: PlanId,
   status: Account["status"],
-  stripe?: { customerId?: string | null; subscriptionId?: string | null },
+  stripe?: { customerId?: string | null; subscriptionId?: string | null; periodStart?: string; periodEnd?: string },
 ) {
   db.prepare(
     `UPDATE accounts SET plan = ?, status = ?,
        stripe_customer_id = COALESCE(?, stripe_customer_id),
        stripe_subscription_id = COALESCE(?, stripe_subscription_id),
-       period_start = CASE WHEN ? IN ('active','past_due') AND status != ? THEN ? ELSE period_start END
+       grace_ends_at = CASE WHEN ? != 'past_due' THEN NULL WHEN status = 'past_due' THEN grace_ends_at ELSE ? END,
+       period_start = COALESCE(?, CASE WHEN ? = 'active' AND status NOT IN ('active','past_due') THEN ? ELSE period_start END),
+       period_end = COALESCE(?, CASE WHEN ? IN ('active','past_due') AND status IN ('active','past_due') THEN period_end END)
      WHERE id = ?`,
-  ).run(plan, status, stripe?.customerId ?? null, stripe?.subscriptionId ?? null, status, status, nowIso(), accountId);
+  ).run(
+    plan, status, stripe?.customerId ?? null, stripe?.subscriptionId ?? null,
+    status, new Date(Date.now() + GRACE_DAYS * 86_400_000).toISOString(),
+    stripe?.periodStart ?? null, status, nowIso(), stripe?.periodEnd ?? null, status, accountId,
+  );
 }
 
 export function planSummary(acct: Account, used: number) {

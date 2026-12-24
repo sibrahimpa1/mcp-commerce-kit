@@ -6,7 +6,7 @@ import { openDb, type DB } from "../src/db.js";
 import { createApp } from "../src/app.js";
 import type { BillingProvider } from "../src/billing/stripe.js";
 
-export interface TestServer { url: string; cfg: Config; db: DB; billing: BillingProvider; close: () => Promise<void> }
+export interface TestServer { url: string; cfg: Config; db: DB; billing: BillingProvider; state: { stopping: boolean }; close: () => Promise<void> }
 
 export async function startTestServer(env: Record<string, string> = {}): Promise<TestServer> {
   const server: Server = createServer();
@@ -14,9 +14,9 @@ export async function startTestServer(env: Record<string, string> = {}): Promise
   const port = (server.address() as AddressInfo).port;
   const cfg = loadConfig({ PORT: String(port), DATABASE_PATH: ":memory:", OAUTH_AUTO_APPROVE: "1", SEED_ON_BOOT: "0", ...env });
   const db = openDb(":memory:");
-  const { app, billing } = createApp(cfg, db);
+  const { app, billing, state } = createApp(cfg, db);
   server.on("request", app);
-  return { url: cfg.publicUrl, cfg, db, billing, close: () => new Promise((r) => server.close(() => r())) };
+  return { url: cfg.publicUrl, cfg, db, billing, state, close: () => new Promise((r) => { server.close(() => r()); server.closeAllConnections(); }) };
 }
 
 export function pkce() {
@@ -26,7 +26,7 @@ export function pkce() {
 }
 
 /** Register a DCR client and run the auto-approved authorization code flow by hand. */
-export async function getTokens(s: TestServer, email = "owner@saltbush.example") {
+export async function getTokens(s: TestServer, email = "owner@saltbush.example", scope = "wattle:tools") {
   const redirect = "http://127.0.0.1:9999/callback";
   const reg = await fetch(`${s.url}/oauth/register`, {
     method: "POST",
@@ -36,7 +36,7 @@ export async function getTokens(s: TestServer, email = "owner@saltbush.example")
   const { verifier, challenge } = pkce();
   const q = new URLSearchParams({
     response_type: "code", client_id: reg.client_id, redirect_uri: redirect, code_challenge: challenge,
-    code_challenge_method: "S256", state: "xyz", resource: s.cfg.mcpUrl, scope: "wattle:tools", login_hint: email,
+    code_challenge_method: "S256", state: "xyz", resource: s.cfg.mcpUrl, scope, login_hint: email,
   });
   const authz = await fetch(`${s.url}/oauth/authorize?${q}`, { redirect: "manual" });
   const loc = new URL(authz.headers.get("location")!);

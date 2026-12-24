@@ -114,21 +114,36 @@ export async function metered(
   run: () => Promise<CallToolResult> | CallToolResult,
 ): Promise<CallToolResult> {
   const { db, account } = ctx;
-  const used = callsThisMonth(db, account.id);
-  const d = decide(account, feature, used, hasFunnelEvent(db, account.id, "trial_started"));
   const ts = nowIso();
-  if (!d.allowed) {
-    db.prepare("INSERT INTO usage_events (account_id, tool, outcome, billable, created_at) VALUES (?, ?, ?, 0, ?)").run(
-      account.id, tool, d.reason === "quota" ? "quota" : "gated", ts,
-    );
-    return upgradeResult(ctx, d, feature);
+  // Decide and count in one transaction, before the tool runs: two calls that arrive
+  // together can't both take the last free one.
+  const claim = db.transaction((): { denied: Extract<Decision, { allowed: false }> } | { eventId: number } => {
+    const d = decide(account, feature, callsThisMonth(db, account.id), hasFunnelEvent(db, account.id, "trial_started"));
+    if (!d.allowed) {
+      db.prepare("INSERT INTO usage_events (account_id, tool, outcome, billable, created_at) VALUES (?, ?, ?, 0, ?)").run(
+        account.id, tool, d.reason === "quota" ? "quota" : "gated", ts,
+      );
+      return { denied: d };
+    }
+    const billable = PLANS[d.plan].monthlyCents > 0 ? 1 : 0;
+    // reported = 2 keeps a call that is still running out of the billing batches.
+    const row = db.prepare("INSERT INTO usage_events (account_id, tool, outcome, billable, reported, created_at) VALUES (?, ?, 'ok', ?, 2, ?)").run(account.id, tool, billable, ts);
+    return { eventId: Number(row.lastInsertRowid) };
+  })();
+  if ("denied" in claim) return upgradeResult(ctx, claim.denied, feature);
+  const release = () => db.prepare("UPDATE usage_events SET outcome = 'error', billable = 0, reported = 0 WHERE id = ?").run(claim.eventId);
+  let result: CallToolResult;
+  try {
+    result = await run();
+  } catch (e) {
+    release();
+    throw e;
   }
-  const result = await run();
-  if (result.isError) return result;
-  const billable = PLANS[d.plan].monthlyCents > 0 ? 1 : 0;
-  db.prepare("INSERT INTO usage_events (account_id, tool, outcome, billable, created_at) VALUES (?, ?, 'ok', ?, ?)").run(
-    account.id, tool, billable, ts,
-  );
+  if (result.isError) {
+    release(); // a failed call is logged but neither counted nor billed
+    return result;
+  }
+  db.prepare("UPDATE usage_events SET reported = 0 WHERE id = ?").run(claim.eventId);
   trackFunnel(db, account.id, "first_call", { tool }, ts);
   maybeActivate(db, account.id, ts);
   return result;
