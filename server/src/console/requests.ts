@@ -13,11 +13,13 @@ import type { Feature } from "../billing/plans.js";
 export interface Trace {
   feature: Feature;
   used: number;
+  /** Of those, paid for by a plan at no charge. */
+  comped?: number;
   trialUsed: boolean;
   /** The account's own time, which differs from the wall clock under a test clock. */
   at: string;
   decision: Decision;
-  account: Pick<Account, "plan" | "status" | "period_start" | "period_end" | "trial_ends_at" | "grace_ends_at" | "anchor_day" | "test_clock">;
+  account: Pick<Account, "plan" | "status" | "period_start" | "period_end" | "trial_ends_at" | "grace_ends_at" | "anchor_day" | "test_clock" | "spend_limit_cents">;
   rules: Rule[];
 }
 
@@ -26,10 +28,10 @@ const current = new AsyncLocalStorage<{ trace?: Trace }>();
 export function traceDecision(t: { account: Account; rules: Rule[] } & Omit<Trace, "account" | "rules">) {
   const store = current.getStore();
   if (!store) return;
-  const { plan, status, period_start, period_end, trial_ends_at, grace_ends_at, anchor_day, test_clock } = t.account;
+  const { plan, status, period_start, period_end, trial_ends_at, grace_ends_at, anchor_day, test_clock, spend_limit_cents } = t.account;
   store.trace = {
-    feature: t.feature, used: t.used, trialUsed: t.trialUsed, at: t.at, decision: t.decision,
-    account: { plan, status, period_start, period_end, trial_ends_at, grace_ends_at, anchor_day, test_clock },
+    feature: t.feature, used: t.used, comped: t.comped, trialUsed: t.trialUsed, at: t.at, decision: t.decision,
+    account: { plan, status, period_start, period_end, trial_ends_at, grace_ends_at, anchor_day, test_clock, spend_limit_cents },
     rules: t.rules.filter((r) => !r.revoked_at),
   };
 }
@@ -77,7 +79,7 @@ export function requestLog(db: DB): RequestHandler {
       const d = store.trace?.decision;
       const outcome =
         res.statusCode === 401 || res.statusCode === 403 ? "denied"
-        : d && !d.allowed ? (d.reason === "quota" ? "quota" : "gated")
+        : d && !d.allowed ? (d.reason === "quota" || d.reason === "budget" ? d.reason : "gated")
         : res.statusCode >= 400 || failed ? "error"
         : "ok";
       try {

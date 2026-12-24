@@ -355,6 +355,10 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE usage_events ADD COLUMN paid_by TEXT;
   `,
+  // 4: the most a customer lets extra calls cost in one billing period, GST included. NULL: no limit.
+  `
+  ALTER TABLE accounts ADD COLUMN spend_limit_cents INTEGER;
+  `,
 ];
 
 export function openDb(path: string): DB {

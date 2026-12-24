@@ -10,7 +10,7 @@ import { flushUsage } from "../billing/metering.js";
 import { fixFindings, reconcile } from "../billing/reconcile.js";
 import { PLANS, type PlanId } from "../billing/plans.js";
 import { DemoBilling, receiveWebhook, signPayload, type BillingProvider, type MeterFault } from "../billing/stripe.js";
-import { addRule, advanceClock, changePlan, endRule, envFor, extend, Refused, resetClock, setCancel, setCard, undo } from "../billing/subscriptions.js";
+import { addRule, advanceClock, changePlan, endRule, envFor, extend, Refused, resetClock, setCancel, setCard, setSpendLimit, undo } from "../billing/subscriptions.js";
 import { previewChange } from "../billing/lifecycle.js";
 import { createGrant, revokeGrant } from "../oauth/grants.js";
 import { accountDetail, listAccounts } from "./accounts.js";
@@ -37,7 +37,7 @@ const ListSchema = z.object({
 });
 const RequestsSchema = z.object({
   account: z.string().max(40).optional(),
-  outcome: z.enum(["ok", "gated", "quota", "error", "denied"]).optional(),
+  outcome: z.enum(["ok", "gated", "quota", "budget", "error", "denied"]).optional(),
   tool: z.string().max(60).optional(),
   after: z.coerce.number().int().min(0).optional(),
   before: z.coerce.number().int().min(1).optional(),
@@ -83,6 +83,7 @@ export function consoleRouter(cfg: Config, db: DB, billing: BillingProvider): Ro
   r.post("/api/console/accounts/:id/plan", act((req) => { demoOnly(); const b = z.object({ version: Version, plan: z.enum(["pro", "business"]) }).parse(req.body); changePlan(db, id(req), b.version, b.plan); return detail(id(req)); }));
   r.post("/api/console/accounts/:id/cancel", act((req) => { demoOnly(); const b = z.object({ version: Version, cancel: z.boolean() }).parse(req.body); setCancel(db, id(req), b.version, b.cancel); return detail(id(req)); }));
   r.post("/api/console/accounts/:id/card", act((req) => { demoOnly(); const b = z.object({ version: Version, card: z.enum(["ok", "declined"]) }).parse(req.body); setCard(db, id(req), b.version, b.card); return detail(id(req)); }));
+  r.post("/api/console/accounts/:id/limit", act((req) => { const b = z.object({ version: Version, cents: z.number().int().min(0).max(1_000_000).nullable() }).parse(req.body); setSpendLimit(db, id(req), b.version, b.cents); return detail(id(req)); }));
   r.post("/api/console/accounts/:id/extend", act((req) => { const b = z.object({ version: Version, days: z.number().int().min(1).max(90) }).parse(req.body); extend(db, id(req), b.version, b.days); return detail(id(req)); }));
   r.post("/api/console/accounts/:id/clock", act((req) => { demoOnly(); const b = z.object({ version: Version, to: z.iso.datetime() }).parse(req.body); advanceClock(db, id(req), b.version, new Date(b.to)); return detail(id(req)); }));
   r.delete("/api/console/accounts/:id/clock", act((req) => { demoOnly(); resetClock(db, id(req), Version.parse(req.body?.version)); return detail(id(req)); }));
@@ -130,7 +131,7 @@ export function consoleRouter(cfg: Config, db: DB, billing: BillingProvider): Ro
     const base = { ...t.account, id: "", email: "" } as never as Parameters<typeof resolveAccess>[0];
     return (["free", "pro", "business"] as PlanId[]).map((plan) => {
       const acct = { ...base, plan, status: plan === "free" ? "free" : "active", period_start: t.at, period_end: null, test_clock: null } as typeof base;
-      return { plan, decision: decideWith(resolveAccess(acct, t.rules, at), t.feature, t.used, !t.trialUsed && plan === "free") };
+      return { plan, decision: decideWith(resolveAccess(acct, t.rules, at), t.feature, t.used, !t.trialUsed && plan === "free", t.comped) };
     });
   }
 

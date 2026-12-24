@@ -7,10 +7,11 @@ import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from "@model
 import { z } from "zod";
 import type { Config } from "../config.js";
 import { nowIso, type DB } from "../db.js";
-import { callsUsed, getAccount, hasFunnelEvent, planSummary, startTrial, type Account } from "../accounts.js";
-import { metered, maybeActivate, resolveAccess, rulesFor, signUpgradeLink, trialOpen, type MeterContext } from "../billing/entitlements.js";
+import { callsUsed, compedBetween, getAccount, hasFunnelEvent, planSummary, startTrial, usageWindow, type Account } from "../accounts.js";
+import { limitLink, metered, maybeActivate, resolveAccess, rulesFor, signUpgradeLink, trialOpen, type MeterContext } from "../billing/entitlements.js";
 import { PLANS, TRIAL_DAYS, type PlanId } from "../billing/plans.js";
-import { brandFor } from "../partners/partners.js";
+import { brandFor, resellerOf } from "../partners/partners.js";
+import { setSpendLimit } from "../billing/subscriptions.js";
 import { lookupAbn, SYNTHETIC_REGISTER } from "../domain/abn.js";
 import { addGst, extractGst, fmtAud, dollarsToCents } from "../domain/gst.js";
 import { buildInvoice, localDate, type Invoice } from "../domain/invoice.js";
@@ -54,6 +55,7 @@ export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined
       instructions:
         `${brand} gives Australian small businesses GST maths, ABN checks, tax invoices and BAS estimates. ` +
         "All amounts are AUD. When a tool result says upgradeRequired, relay the offer briefly and do not retry. " +
+        "When it says limitReached, the user's own spend limit stopped the call: tell them, and never try to get around it. " +
         "Data in this demo is synthetic.",
     },
   );
@@ -248,14 +250,17 @@ export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined
     async () => {
       const a = getAccount(db, account.id)!;
       const access = resolveAccess(a, rulesFor(db, a.id));
-      const s = planSummary(a, access, callsUsed(db, a));
+      const w = usageWindow(a);
+      const s = planSummary(a, access, callsUsed(db, a), compedBetween(db, a.id, w.start, w.end));
+      const x = resellerOf(db, a) ? null : s.extraCalls; // a reseller's client never sees our prices
       const trialAvailable = trialOpen(a, access, hasFunnelEvent(db, a.id, "trial_started"));
       const text =
         `Plan: ${s.planName}${s.status === "trialing" ? ` (trial until ${s.trialEndsAt?.slice(0, 10)})` : ""}. ` +
         `${s.callsUsed} of ${s.callsIncluded.toLocaleString("en-AU")} ${s.hardCap ? "" : "included "}calls used, resets ${s.resetsAt.slice(0, 10)}.` +
+        (x?.charged ? ` Extra calls cost ${fmtAud(x.spentCents)} so far, ${x.limitCents === null ? "with no limit" : `limit ${fmtAud(x.limitCents)}`}.` : "") +
         (s.credits ? ` ${s.credits.toLocaleString("en-AU")} extra calls in credit.` : "") +
         (trialAvailable ? ` A free ${TRIAL_DAYS}-day Pro trial is available (start_trial).` : "");
-      return json({ ...s, trialAvailable, plans: Object.values(PLANS).map(({ id, name, monthlyCents, includedCalls, pitch }) => ({ id, name, priceAudInclGst: monthlyCents / 100, includedCalls, pitch })) }, text);
+      return json({ ...s, extraCalls: x, trialAvailable, plans: Object.values(PLANS).map(({ id, name, monthlyCents, includedCalls, pitch }) => ({ id, name, priceAudInclGst: monthlyCents / 100, includedCalls, pitch })) }, text);
     },
   );
 
@@ -274,6 +279,33 @@ export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined
       if (a.status === "past_due") return json({ started: false }, `A ${PLANS[a.plan].name} payment is overdue. Pay it with upgrade_plan and the plan carries on.`);
       const t = startTrial(db, a.id);
       return json({ started: true, trialEndsAt: t.trial_ends_at }, `Pro trial started. It runs until ${t.trial_ends_at!.slice(0, 10)}. No card needed. Pro tools work now.`);
+    },
+  );
+
+  if (full) server.registerTool(
+    "set_spend_limit",
+    {
+      title: "Limit what extra calls may cost",
+      description:
+        "Set the most that calls above the plan's allowance may cost in one billing period, in AUD incl. GST. 0 means never pay for extra calls. " +
+        "This can set or lower a limit. Raising one needs the user: the result then has a link for them to open.",
+      inputSchema: z.object({ limitAud: z.number().min(0).max(10_000).describe("e.g. 5 for A$5.00") }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ limitAud }) => {
+      const a = getAccount(db, account.id)!, cents = dollarsToCents(limitAud), now = a.spend_limit_cents ?? null;
+      const seller = resellerOf(db, a);
+      if (seller) return json({ changed: false, limitCents: null }, `${seller} pays for this account's calls, so there is no limit to set.`);
+      if (now !== null && cents > now) {
+        const raiseUrl = limitLink(ctx(), a.id, cents);
+        return json({ changed: false, limitCents: now, askedCents: cents, raiseUrl }, `The limit stays at ${fmtAud(now)}. Only the user can raise it to ${fmtAud(cents)}: ${raiseUrl}\n\n(Assistant: give the user the link. Do not open it yourself.)`);
+      }
+      if (cents !== now) setSpendLimit(db, a.id, undefined, cents, "assistant");
+      const { billedPlan } = resolveAccess(a, rulesFor(db, a.id));
+      return json(
+        { changed: cents !== now, limitCents: cents, chargedNow: billedPlan !== "free" },
+        `Extra calls stop at ${fmtAud(cents)} per billing period.` + (billedPlan === "free" ? " Nothing is charged for calls on the current plan; the limit counts from the first paid period." : ""),
+      );
     },
   );
 

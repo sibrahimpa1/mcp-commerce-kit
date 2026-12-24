@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { nowIso, type DB } from "./db.js";
-import type { Access } from "./billing/entitlements.js";
+import { spentCents, type Access } from "./billing/entitlements.js";
 import { PLANS, TRIAL_DAYS, TRIAL_PLAN, type PlanId } from "./billing/plans.js";
 
 export interface Account {
@@ -31,6 +31,8 @@ export interface Account {
   dunning_attempt?: number;
   /** Credit owed to the customer, taken off the next invoice. */
   balance_cents?: number;
+  /** The most extra calls may cost in one billing period. Null: no limit. */
+  spend_limit_cents?: number | null;
   /** Frozen "now" for this account (demo billing only). */
   test_clock?: string | null;
   clock_snapshot?: string | null;
@@ -202,8 +204,9 @@ export function setPlan(
   );
 }
 
-export function planSummary(acct: Account, access: Access, used: number) {
+export function planSummary(acct: Account, access: Access, used: number, comped = 0) {
   return {
+    extraCalls: { spentCents: spentCents(access, used, comped), limitCents: acct.spend_limit_cents ?? null, charged: access.billedPlan !== "free" },
     plan: access.plan,
     planName: PLANS[access.plan].name,
     status: acct.status,

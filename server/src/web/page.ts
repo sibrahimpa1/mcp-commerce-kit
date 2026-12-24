@@ -18,8 +18,8 @@ export function page(title: string, body: string, opts: { brand?: string } = {})
 .logo{display:flex;align-items:center;gap:12px;font-weight:600;font-size:17px;margin-bottom:22px}.logo img{width:40px;height:40px;border-radius:13px}
 h1{font-size:24px;line-height:1.25;letter-spacing:-.02em;font-weight:600;margin:0 0 6px}p{margin:8px 0;color:var(--muted)}p b{color:var(--ink);font-weight:600}.dest{font-size:13px;overflow-wrap:anywhere}
 label{display:block;font-size:13px;font-weight:500;margin:16px 0 6px}
-input,select{width:100%;min-height:44px;padding:0 14px;border:1px solid var(--edge);border-radius:12px;background:var(--field);color:var(--ink);font:inherit;font-size:16px}
-button,.btn{display:block;width:100%;min-height:46px;margin-top:20px;border:0;border-radius:13px;background:linear-gradient(135deg,#1e40af,#2f6ae6);box-shadow:0 12px 24px -14px #1e40af;color:#fff;font:inherit;font-weight:600;text-align:center;text-decoration:none;cursor:pointer}button:hover{filter:brightness(1.07)}
+input,select{width:100%;min-height:44px;padding:0 14px;border:1px solid var(--edge);border-radius:12px;background:var(--field);color:var(--ink);font:inherit;font-size:16px}input[aria-invalid]{border-color:var(--warn)}
+button,.btn{display:block;width:100%;min-height:46px;margin-top:20px;border:0;border-radius:13px;background:linear-gradient(135deg,#1e40af,#2f6ae6);box-shadow:0 12px 24px -14px #1e40af;color:#fff;font:inherit;font-weight:600;text-align:center;text-decoration:none;cursor:pointer}button:hover{filter:brightness(1.07)}button.quiet{margin-top:10px;background:none;box-shadow:inset 0 0 0 1px var(--edge);color:var(--ink)}
 table{width:100%;border-collapse:separate;border-spacing:0;margin:18px 0;padding:6px 16px;background:var(--well);border:1px solid var(--line);border-radius:16px}td{padding:10px 0;border-bottom:1px solid var(--line)}td:last-child{text-align:right;font-variant-numeric:tabular-nums}
 tr.total td{font-weight:600;font-size:17px;border-bottom:0}
 .opt{font-weight:400;color:var(--muted)}

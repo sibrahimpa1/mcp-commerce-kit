@@ -12,10 +12,12 @@ const REASON: Record<string, (r: ListRow) => string> = {
   trial_ending: (r) => `Trial ends ${ago(r.at!)}`,
   declined: () => "Card will be declined",
   canceling: (r) => `Cancels ${day(r.at!)}`,
+  limit_reached: (r) => `Calls stopped until ${day(r.at!)}`,
+  near_limit: () => "Close to its spend limit",
   near_cap: (r) => `${int(r.used!)} of ${int(r.included)} calls`,
 };
 
-const toneOf = (r: ListRow): Tone => (r.reason === "past_due" || r.reason === "token_reuse" ? "bad" : r.reason ? "warn" : "");
+const toneOf = (r: ListRow): Tone => (r.reason === "past_due" || r.reason === "token_reuse" || r.reason === "limit_reached" ? "bad" : r.reason ? "warn" : "");
 
 /** How the business is doing, from the same figures as the growth page. */
 function Overview({ counts }: { counts: Record<string, number> }) {
@@ -114,7 +116,7 @@ function Account({ id, meta, onChange }: { id: string; meta: Meta; onChange: () 
   const base = `/api/console/accounts/${id}`;
   const { data: d, error, reload, setData } = useApi<Detail>(base);
   const [at, setAt] = useState<number | null>(null);
-  const [open, setOpen] = useState<"plan" | "rule" | null>(null);
+  const [open, setOpen] = useState<"plan" | "rule" | "limit" | null>(null);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
 
@@ -184,7 +186,8 @@ function Account({ id, meta, onChange }: { id: string; meta: Meta; onChange: () 
       </section>
 
       <div className="grid g2 top">
-        <Card title={`Access ${moved ? `on ${day(when)}` : "now"}`} icon="shield" flush end={<Pill tone="accent">{PLAN[seg.access.plan]}</Pill>}>
+        <div className="grid">
+        <Card title={`Access ${moved ? `on ${day(when)}` : "now"}`} icon="shield" className="mid" flush end={<Pill tone="accent">{PLAN[seg.access.plan]}</Pill>}>
           <div className="allowance">
             <div><b className="num">{used === null ? int(included) : `${int(used)} / ${int(included)}`}</b><span className="muted">{creditsLeft ? `${int(creditsLeft)} extra` : seg.access.hardCap ? "Stops at the limit" : `Then ${meta.plans.find((p) => p.id === seg.access.billedPlan)?.overageCentsPerCall}c each`}</span></div>
             <div className={`bar ${used !== null && used > included ? "over" : ""}`}><i style={{ width: `${Math.min(100, ((used ?? 0) / (included || 1)) * 100)}%` }} /></div>
@@ -198,6 +201,14 @@ function Account({ id, meta, onChange }: { id: string; meta: Meta; onChange: () 
             </tbody>
           </table>
         </Card>
+        <Card title="Invoices" icon="receipt" className="after" flush>
+          {d.invoices.length === 0 ? <Empty icon="receipt">No invoices yet.</Empty> : (
+            <ul className="list">
+              {d.invoices.slice(0, 8).map((i) => <li key={i.id} className={i.status === "void" ? "void" : ""}><div className="t"><b>{i.lines.map((l) => l.label).join(", ")}</b><span className="num">{day(i.created_at)}</span></div><div className="right"><b className="num">{aud(i.total_cents)}</b><br /><Pill tone={i.status === "open" ? "bad" : i.status === "paid" ? "good" : ""}>{{ paid: "Paid", open: "Unpaid", void: "Void" }[i.status]}</Pill></div></li>)}
+            </ul>
+          )}
+        </Card>
+        </div>
         <div className="grid">
           <section className="card hero next">
             {moved ? (
@@ -218,6 +229,7 @@ function Account({ id, meta, onChange }: { id: string; meta: Meta; onChange: () 
               </ol>
             </Card>
           )}
+          {d.spend && !moved && <Spend spend={d.spend} end={d.usage.end} busy={busy} onEdit={() => setOpen("limit")} />}
           {live.length > 0 && (
             <Card title="Exceptions" icon="gift" flush>
               <ul className="list">
@@ -228,18 +240,7 @@ function Account({ id, meta, onChange }: { id: string; meta: Meta; onChange: () 
               </ul>
             </Card>
           )}
-        </div>
-      </div>
-
-      <div className="grid g2 top">
-        <Card title="Invoices" icon="receipt" flush>
-          {d.invoices.length === 0 ? <Empty icon="receipt">No invoices yet.</Empty> : (
-            <ul className="list">
-              {d.invoices.slice(0, 8).map((i) => <li key={i.id} className={i.status === "void" ? "void" : ""}><div className="t"><b>{i.lines.map((l) => l.label).join(", ")}</b><span className="num">{day(i.created_at)}</span></div><div className="right"><b className="num">{aud(i.total_cents)}</b><br /><Pill tone={i.status === "open" ? "bad" : i.status === "paid" ? "good" : ""}>{{ paid: "Paid", open: "Unpaid", void: "Void" }[i.status]}</Pill></div></li>)}
-            </ul>
-          )}
-        </Card>
-        <Card title="Sessions" icon="plug" flush>
+        <Card title="Sessions" icon="plug" className="last" flush>
           {d.grants.length === 0 ? <Empty icon="plug">No client is connected.</Empty> : (
             <ul className="list sessions">
               {d.grants.map((g) => {
@@ -254,14 +255,15 @@ function Account({ id, meta, onChange }: { id: string; meta: Meta; onChange: () 
             </ul>
           )}
         </Card>
+        </div>
       </div>
 
       <Card title="Activity" icon="requests" flush>
         <ul className="list activity">
           {d.activity.slice(0, 20).map((e, i) => (
             <li key={i} className={e.undone ? "void" : ""}>
-              <Tile icon={({ console: "user", customer: "accounts", stripe: "webhook", system: "receipt" } as const)[e.by] ?? "requests"} />
-              <div className="t"><b>{e.text}</b><span>{{ console: "Console", customer: "Customer", stripe: "Stripe", system: "Billing" }[e.by] ?? e.by}, <span className="num">{stamp(e.at)}</span></span></div>
+              <Tile icon={({ console: "user", customer: "accounts", assistant: "assistant", stripe: "webhook", system: "receipt" } as const)[e.by] ?? "requests"} />
+              <div className="t"><b>{e.text}</b><span>{{ console: "Console", customer: "Customer", assistant: "Customer's assistant", stripe: "Stripe", system: "Billing" }[e.by] ?? e.by}, <span className="num">{stamp(e.at)}</span></span></div>
               {e.undone ? <Pill>Undone</Pill> : e.undo ? <button className="btn sm" disabled={busy} onClick={() => act("/undo", { auditId: e.undo }, "Undone")}>Undo</button> : e.delivery ? <a className="btn sm" href={`#webhooks/${e.delivery}`}>Open</a> : null}
             </li>
           ))}
@@ -269,8 +271,38 @@ function Account({ id, meta, onChange }: { id: string; meta: Meta; onChange: () 
       </Card>
 
       {open === "plan" && <PlanDialog d={d} meta={meta} base={base} onClose={() => setOpen(null)} onSubmit={async (plan, done) => { if (await act("/plan", { plan }, done)) setOpen(null); }} busy={busy} />}
+      {open === "limit" && d.spend && <LimitDialog spend={d.spend} perCall={meta.plans.find((p) => p.id === d.access.billedPlan)!.overageCentsPerCall} busy={busy} onClose={() => setOpen(null)} onSubmit={async (cents) => { if (await act("/limit", { cents }, cents === null ? "Spend limit removed" : `Extra calls stop at ${aud(cents)}`)) setOpen(null); }} />}
       {open === "rule" && <RuleDialog onClose={() => setOpen(null)} busy={busy} onSubmit={async (body) => { if (await act("/rules", body, "Exception added")) setOpen(null); }} />}
     </article>
+  );
+}
+
+/** What extra calls have cost, against the most the customer allows. */
+function Spend({ spend: s, end, busy, onEdit }: { spend: NonNullable<Detail["spend"]>; end: string; busy: boolean; onEdit: () => void }) {
+  const limit = s.limitCents, share = limit ? Math.min(1, s.spentCents / limit) : s.reached ? 1 : 0;
+  const tone = s.reached ? "bad" : limit !== null && share >= 0.8 ? "warn" : "";
+  return (
+    <Card title="Extra calls" icon="card" className="spend" end={<button className="btn sm" disabled={busy} onClick={onEdit}>{limit === null ? "Set a limit" : "Change limit"}</button>}>
+      <div className="sum"><b className="num">{aud(s.spentCents)}</b><span className="muted num">{limit === null ? "No limit" : `of ${aud(limit)}`}</span>{s.reached && <Pill tone="bad">Calls stopped</Pill>}</div>
+      {limit !== null && <div className={`bar ${tone}`} role="img" aria-label={`${pct(share)} of the limit`}><i style={{ width: `${share * 100}%` }} /></div>}
+      <p className="muted small">{s.reached ? `Calls start again ${day(end)}` : s.reachedAt && limit !== null ? `Reaches the limit ${day(s.reachedAt)} at this pace` : `About ${aud(s.projectedCents)} by ${day(end)} at this pace`}</p>
+    </Card>
+  );
+}
+
+function LimitDialog({ spend, perCall, onClose, onSubmit, busy }: { spend: NonNullable<Detail["spend"]>; perCall: number; onClose: () => void; onSubmit: (cents: number | null) => void; busy: boolean }) {
+  const [text, setText] = useState(((spend.limitCents ?? Math.max(1000, Math.ceil(spend.projectedCents / 500) * 500)) / 100).toFixed(2));
+  const cents = /^\d{1,5}([.,]\d{1,2})?$/.test(text.trim()) ? Math.round(Number(text.trim().replace(",", ".")) * 100) : null;
+  const ok = cents !== null && cents <= 1_000_000;
+  const note = !ok ? "From 0 to 10,000" : cents === 0 ? "Calls stop when the allowance is used" : cents <= spend.spentCents ? "Already spent, so extra calls stop now" : `Pays for about ${int(Math.floor(cents / perCall))} extra calls a period`;
+  return (
+    <Dialog title="Spend limit" onClose={onClose}>
+      <form onSubmit={(e) => { e.preventDefault(); if (ok) onSubmit(cents); }}>
+        <Field label="Most that extra calls may cost, A$" hint={note}><input inputMode="decimal" autoComplete="off" value={text} aria-invalid={!ok} onChange={(e) => setText(e.target.value)} onFocus={(e) => e.target.select()} /></Field>
+        <div className="presets" role="group" aria-label="Amounts">{[0, 500, 1000, 2500, 5000].map((c) => <button key={c} type="button" className="btn sm" aria-pressed={cents === c} onClick={() => setText((c / 100).toFixed(2))}>{aud(c, 0)}</button>)}</div>
+        <footer>{spend.limitCents !== null && <button type="button" className="btn first" disabled={busy} onClick={() => onSubmit(null)}>Remove limit</button>}<button type="button" className="btn" onClick={onClose}>Close</button><button className="btn primary" disabled={busy || !ok || cents === spend.limitCents}>Save limit</button></footer>
+      </form>
+    </Dialog>
   );
 }
 

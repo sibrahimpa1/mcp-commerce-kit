@@ -49,7 +49,7 @@ afterAll(() => { child?.kill(); });
 
 const ISO = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/g;
 /** Ids, keys and tokens made at random. Seeded ids come from the seed's own generator and are compared as they are. */
-const RANDOM = /[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}|\b(?:evt_demo|in_demo|sub_demo|cus_demo|cs_demo|sess|ptn|wpk|acct|grant|req|rul|mcp|inv|DRAFT|wat|wrt)[-_][\w-]{6,}|(?<=(?:sig|t|exp|code|token|key|secret|nonce)=)[\w.%-]{8,}|[A-Za-z0-9_-]{32,}/g;
+const RANDOM = /[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}|\b(?:evt_demo|in_demo|sub_demo|cus_demo|cs_demo|sess|ptn|wpk|acct|grant|grt|req|rul|mcp|inv|DRAFT|wat|wrt)[-_][\w-]{6,}|(?<=(?:sig|t|exp|code|token|key|secret|nonce)=)[\w.%-]{8,}|[A-Za-z0-9_-]{32,}/g;
 
 function differences(a: any, b: any, at = ""): string[] {
   if (typeof a === "string" && typeof b === "string") {
@@ -202,6 +202,25 @@ test("sign in, invoice in the chat, trial, checkout", async () => {
   await both(["GET", "/billing/cancelled"]);
   await both(swap, 400); // a code works once; using it again ends the session
   await both((s) => rpc(s, "tools/list", {}), 401);
+});
+
+test("spend limit: the refusal, the page and the console agree", async () => {
+  const [{ body: list }] = await both(["GET", `${C}/accounts`]);
+  const id = list.rows.find((r: any) => r.reason === "limit_reached").id;
+  const call = () => both(["POST", `${C}/call`, { accountId: id, tool: "calculate_gst", args: { amount: 110, mode: "extract" } }]);
+  const stopped = await call();
+  expect(stopped[0].body.data.limitReached).toBe(true);
+  const link = (s: 0 | 1) => new URL(stopped[s].body.data.raiseUrl);
+  await both((s) => ["GET", `${link(s).pathname}${link(s).search}&to=2500`]);
+  const send = (fields: Record<string, string>, status = 200) => both((s) => ["POST", "/billing/limit", new URLSearchParams({ t: link(s).searchParams.get("t")!, ...fields })], status);
+  await send({ limit: "x" }, 400);
+  await send({ limit: "25" });
+  expect((await call())[0].body.data.gstCents).toBe(1000);
+  await send({ remove: "1" });
+  await both(["GET", "/billing/limit?t=none"], 400);
+  const now = await both(["GET", `${C}/accounts/${id}`]);
+  await both((s) => ["POST", `${C}/accounts/${id}/limit`, { version: now[s].body.account.version, cents: 0 }]);
+  await both(["POST", `${C}/accounts/${id}/limit`, { cents: -1 }], 400);
 });
 
 test("saved state comes back whole", async () => {

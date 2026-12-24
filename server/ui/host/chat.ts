@@ -138,11 +138,15 @@ const ASKS: { label: string; say: string; icon: IconName; tool: string; args: Re
   { label: "GST in A$250", say: "How much GST is in $250?", icon: "percent", tool: "calculate_gst", args: { amount: 250, mode: "extract" } },
   { label: "Check an ABN", say: "Is 53 004 085 616 a real ABN?", icon: "search", tool: "check_abn", args: { abn: "53 004 085 616" } },
   { label: "Estimate my BAS", say: "Estimate my BAS: $48,400 in sales, $6,600 exported, $17,050 in costs and a $5,500 grinder.", icon: "calculator", tool: "estimate_bas", args: { transactions: [{ kind: "sale", amount: 48_400 }, { kind: "sale", amount: 6_600, category: "export" }, { kind: "purchase", amount: 17_050 }, { kind: "purchase", amount: 5_500, category: "capital" }] } },
+  { label: "Cap extra calls at A$5", say: "Don't let extra calls cost me more than $5 a month.", icon: "shield", tool: "set_spend_limit", args: { limitAud: 5 } },
+  { label: "Raise the cap to A$20", say: "Make that $20.", icon: "up", tool: "set_spend_limit", args: { limitAud: 20 } },
   { label: "Check my suppliers", say: "Check these supplier ABNs: 53 004 085 616, 12 345 678 901 and 51 824 753 556.", icon: "layers", tool: "check_abns_bulk", args: { abns: ["53 004 085 616", "12 345 678 901", "51 824 753 556"] } },
 ];
 
 const row = (k: string, v: string, strong = false) => `<div${strong ? ' class="sum"' : ""}><dt>${esc(k)}</dt><dd class="num">${v}</dd></div>`;
 const textOf = (r: CallToolResult) => (r.content?.[0] as { text?: string } | undefined)?.text ?? "";
+
+const open = (url: string, label: string) => `<div class="actions"><button class="btn primary" type="button" data-open="${esc(url)}">${esc(label)}</button></div>`;
 
 /** The answer, from the tool's structured result. */
 function answer(tool: string, r: CallToolResult): string {
@@ -151,6 +155,10 @@ function answer(tool: string, r: CallToolResult): string {
   if (r.isError || !d) return `<p>${summary}</p>`;
   // The rest of the text is for the model: how to phrase the offer, and the link the buttons open.
   if (d.upgradeRequired) return `<p>${esc(textOf(r).match(/^.*?\.(?=\s|$)/s)?.[0])} ${d.requiredPlan === "business" ? "Business" : "Pro"} is ${aud(d.priceAudInclGst * 100).replace(/\.00$/, "")} a month.</p><div class="actions">${d.trialAvailable ? `<button class="btn primary" type="button" data-do="trial">Start ${esc(d.trialDays)}-day trial</button>` : ""}<button class="btn" type="button" data-do="${esc(d.requiredPlan)}">Get ${d.requiredPlan === "business" ? "Business" : "Pro"}</button></div>`;
+  if (d.limitReached) return `<p>${esc(textOf(r).match(/^.*?until then\./s)?.[0])}</p>${open(d.raiseUrl, "Raise the limit")}`;
+  if (tool === "set_spend_limit") return d.raiseUrl
+    ? `<p>I can lower your limit, but only you can raise it. It stays at ${aud(d.limitCents)}.</p>${open(d.raiseUrl, `Raise it to ${aud(d.askedCents)}`)}`
+    : `<p>${summary}</p>`;
   if (tool === "calculate_gst") return `<dl class="pairs">${row("Price", aud(d.exclusiveCents))}${row("GST", aud(d.gstCents))}${row("Total", aud(d.inclusiveCents), true)}</dl>`;
   if (tool === "estimate_bas") return `<dl class="pairs">${row("Total sales, G1", aud(d.G1_totalSalesCents))}${row("GST on sales, 1A", aud(d["1A_gstOnSalesCents"]))}${row("GST credits, 1B", aud(d["1B_gstOnPurchasesCents"]))}${row(d.position === "refund" ? "Refund" : "To pay", aud(d.netGstCents), true)}</dl><p class="muted small">An estimate, not lodgement advice.</p>`;
   const abns: any[] = tool === "check_abn" ? [d] : tool === "check_abns_bulk" ? d.results : [];
@@ -169,7 +177,7 @@ export async function runHost(o: HostOptions) {
     const t = performance.now();
     const r = (await client.callTool(p)) as CallToolResult;
     calls.unshift({ name: p.name, ms: performance.now() - t, r });
-    $("calls").innerHTML = calls.slice(0, 6).map((c) => { const no = (c.r.structuredContent as any)?.upgradeRequired; return `<li><div class="t"><b>${esc(c.name)}</b><span class="num">${Math.max(1, Math.round(c.ms))} ms</span></div><span class="pill ${no ? "warn" : c.r.isError ? "bad" : "good"}">${no ? "Needs a plan" : c.r.isError ? "Failed" : "Served"}</span></li>`; }).join("");
+    $("calls").innerHTML = calls.slice(0, 6).map((c) => { const d = c.r.structuredContent as any, no = d?.upgradeRequired || d?.limitReached || !!d?.raiseUrl; return `<li><div class="t"><b>${esc(c.name)}</b><span class="num">${Math.max(1, Math.round(c.ms))} ms</span></div><span class="pill ${no ? "warn" : c.r.isError ? "bad" : "good"}">${d?.upgradeRequired ? "Needs a plan" : no ? "Needs you" : c.r.isError ? "Failed" : "Served"}</span></li>`; }).join("");
     void account();
     return r;
   };
@@ -179,8 +187,8 @@ export async function runHost(o: HostOptions) {
   async function account() {
     const s = ((await client.callTool({ name: "account_status", arguments: {} })) as CallToolResult).structuredContent as any;
     if (!s) return;
-    const trial = s.status === "trialing", total = s.callsIncluded + s.credits;
-    $("plan").innerHTML = `<span class="pill">${icon("user")}Your plan</span><p class="big">${esc(s.planName)}${trial ? " trial" : ""}</p><div class="match"><div><span>Calls this month</span><b class="num">${int(s.callsUsed)} of ${int(total)}</b></div><div class="bar"><i style="width:${Math.min(100, (s.callsUsed / (total || 1)) * 100)}%"></i></div><p class="muted small">${trial && s.trialEndsAt ? `Trial until ${day(s.trialEndsAt)}` : `Resets ${day(s.resetsAt)}`}</p></div>`;
+    const x = s.extraCalls, trial = s.status === "trialing", total = s.callsIncluded + s.credits;
+    $("plan").innerHTML = `<span class="pill">${icon("user")}Your plan</span><p class="big">${esc(s.planName)}${trial ? " trial" : ""}</p><div class="match"><div><span>Calls this month</span><b class="num">${int(s.callsUsed)} of ${int(total)}</b></div><div class="bar"><i style="width:${Math.min(100, (s.callsUsed / (total || 1)) * 100)}%"></i></div><p class="muted small">${trial && s.trialEndsAt ? `Trial until ${day(s.trialEndsAt)}` : `Resets ${day(s.resetsAt)}`}</p></div>${x && (x.charged || x.limitCents !== null) ? `<div class="match spend"><div><span>Extra calls</span><b class="num">${aud(x.spentCents)}${x.limitCents === null ? "" : ` of ${aud(x.limitCents)}`}</b></div>${x.limitCents === null ? "" : `<div class="bar"><i style="width:${x.limitCents ? Math.min(100, (x.spentCents / x.limitCents) * 100) : 0}%"></i></div>`}<p class="muted small">${x.limitCents === null ? "No spend limit" : "Spend limit set"}</p></div>` : ""}`;
     const rank = s.plans.findIndex((p: any) => p.id === s.plan);
     $("products").innerHTML = s.plans.map((p: any, i: number) => {
       const mine = i === rank && !trial;
@@ -189,8 +197,9 @@ export async function runHost(o: HostOptions) {
   }
   const failed = (e: Error) => { $("status").className = "pill bad"; $("status").textContent = e.message; };
   $("host").addEventListener("click", async (e) => {
-    const b = (e.target as Element).closest<HTMLButtonElement>("button[data-do], button[data-ask]");
+    const b = (e.target as Element).closest<HTMLButtonElement>("button[data-do], button[data-ask], button[data-open]");
     if (!b) return;
+    if (b.dataset.open) { openLink(b.dataset.open); return; }
     b.disabled = true;
     follow = true;
     try {

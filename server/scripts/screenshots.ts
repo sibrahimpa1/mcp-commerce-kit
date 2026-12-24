@@ -34,6 +34,9 @@ await page.getByRole("slider", { name: "Date" }).focus();
 await page.keyboard.press("PageUp");
 await page.keyboard.press("PageUp");
 await shot(page, "accounts");
+await page.goto(`${BASE}/#accounts/${urgent.find((r) => r.reason === "limit_reached")!.id}`);
+await page.locator(".spend").evaluate((el) => el.scrollIntoView({ block: "center" }));
+await shot(page, "spend-limit");
 for (const [hash, name] of [[`requests/${gated}`, "requests"], ["metering", "metering"], ["pricing", "pricing"]] as const) {
   await page.goto(`${BASE}/#${hash}`);
   await page.waitForSelector("main table, main .path");
@@ -41,8 +44,9 @@ for (const [hash, name] of [[`requests/${gated}`, "requests"], ["metering", "met
 }
 
 // MCP App inside the assistant page: OAuth consent → invoice → paywall banner
-const app = await ctx.newPage();
-await app.setViewportSize({ width: 1440, height: 1140 });
+// An emulated 2x scale doesn't reach a sandboxed frame, so this window really is 2x.
+const sharp = await chromium.launch({ executablePath: CHROME, headless: true, args: ["--force-device-scale-factor=2", "--window-size=1440,1140"] });
+const app = await (await sharp.newContext({ viewport: null, colorScheme: "light", locale: "en-AU" })).newPage();
 await app.goto(`${BASE}/dev/app-host/`);
 await app.waitForURL(/\/oauth\/authorize/);
 await app.fill("#email", `owner+${Date.now().toString(36)}@saltbush.example`);
@@ -51,10 +55,12 @@ await app.click("button[type=submit]");
 await app.waitForURL(/\/dev\/app-host\/$/);
 const frame = app.frameLocator("iframe.app");
 await frame.getByRole("heading", { name: "Tax invoice" }).waitFor();
+await app.waitForTimeout(500); // the frame is still growing to fit the invoice
 await frame.getByRole("button", { name: /Finalise invoice/ }).click();
 await frame.getByText("Finalising is a Pro feature").waitFor();
-await shot(app, "mcp-app-paywall");
+await shot(app, "mcp-app-paywall"); // also lets the frame settle
 await frame.getByRole("button", { name: "Start free trial" }).click();
 await frame.getByText(/Finalised as INV-/).waitFor();
 
+await sharp.close();
 await browser.close();

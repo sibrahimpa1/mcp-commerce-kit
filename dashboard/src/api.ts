@@ -97,18 +97,20 @@ export interface Detail {
   partner: { name: string; model: string; white_label_name: string | null } | null;
   access: Access; rules: Rule[]; rate: number;
   usage: { start: string; end: string; used: number; projected: number; paid: boolean };
+  /** Extra calls this period. Null when nothing is charged, or a reseller pays. */
+  spend: { spentCents: number; limitCents: number | null; reached: boolean; reachedAt: string | null; projectedCents: number } | null;
   periods: { start: string; end: string; used: number; included: number }[];
   past: { from: string; to: string; status: Status; plan: PlanId }[];
   forecast: Segment[]; steps: StepRow[]; invoices: Invoice[]; grants: Grant[]; activity: Activity[];
 }
 export type Decision =
   | { allowed: true; plan: PlanId; used: number; overage: boolean; paidBy: "included" | "comp" | "credit" | "overage"; ruleId?: string; billable: boolean }
-  | { allowed: false; plan: PlanId; used: number; reason: "feature" | "quota" | "blocked"; requiredPlan: PlanId; trialAvailable: boolean };
-export type Outcome = "ok" | "gated" | "quota" | "error" | "denied";
+  | { allowed: false; plan: PlanId; used: number; reason: "feature" | "quota" | "blocked" | "budget"; requiredPlan: PlanId; trialAvailable: boolean };
+export type Outcome = "ok" | "gated" | "quota" | "budget" | "error" | "denied";
 export interface RequestRow { id: number; at: string; accountId: string | null; business: string | null; email: string | null; client: string | null; method: string; tool: string | null; outcome: Outcome; status: number; ms: number }
 export interface RequestDetail extends RequestRow {
   args: unknown; grantId: string | null; whatIf: { plan: PlanId; decision: Decision }[] | null;
-  trace: { feature: Feature; used: number; at: string; decision: Decision; account: { plan: PlanId; status: Status; test_clock: string | null }; rules: Rule[] } | null;
+  trace: { feature: Feature; used: number; at: string; decision: Decision; account: { plan: PlanId; status: Status; test_clock: string | null; spend_limit_cents?: number | null }; rules: Rule[] } | null;
 }
 export interface Delivery { id: number; eventId: string | null; type: string; accountId: string | null; business: string | null; email: string | null; created: number | null; at: string; source: string; outcome: string; detail: string | null; replayOf: number | null }
 export interface DeliveryDetail extends Delivery { payload: unknown; attempts: { id: number; at: string; source: string; outcome: string; detail: string | null }[] }

@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { CallToolResult } from "@modelcontextprotocol/server";
-import { PLANS, TRIAL_DAYS, cheapestPlanWith, type Feature, type PlanId } from "./plans.js";
-import { accountNow, callsUsed, effectivePlan, getAccount, hasFunnelEvent, trackFunnel, type Account } from "../accounts.js";
+import { PLANS, TRIAL_DAYS, cheapestPlanWith, overageCents, type Feature, type PlanId } from "./plans.js";
+import { accountNow, callsUsed, compedBetween, effectivePlan, getAccount, hasFunnelEvent, trackFunnel, usageWindow, type Account } from "../accounts.js";
 import type { DB } from "../db.js";
 import { traceDecision } from "../console/requests.js";
 import { fmtAud } from "../domain/gst.js";
@@ -38,6 +38,8 @@ export interface Access {
   /** Included calls of the billed plan. Between the two numbers, a comp plan pays. */
   billedIncluded: number;
   hardCap: boolean;
+  /** The most extra calls may cost this period; null when there is no limit or nothing is charged. */
+  spendLimit: number | null;
   credits: { ruleId: string; left: number; until: string | null }[];
   features: Record<Feature, { allowed: boolean; source: FeatureSource }>;
 }
@@ -77,6 +79,7 @@ export function resolveAccess(acct: Account, rules: Rule[] = [], now = accountNo
     billedIncluded: PLANS[billedPlan].includedCalls,
     // Only someone who is being billed can run into overage.
     hardCap: PLANS[plan].hardCap || billedPlan === "free",
+    spendLimit: billedPlan === "free" ? null : acct.spend_limit_cents ?? null,
     // Soonest to expire is spent first.
     credits: active
       .filter((r) => r.kind === "calls" && (r.amount ?? 0) > (r.used ?? 0))
@@ -90,9 +93,12 @@ export type PaidBy = "included" | "comp" | "credit" | "overage";
 
 export type Decision =
   | { allowed: true; plan: PlanId; used: number; overage: boolean; paidBy: PaidBy; ruleId?: string; billable: boolean }
-  | { allowed: false; plan: PlanId; used: number; reason: "feature" | "quota" | "blocked"; requiredPlan: PlanId; trialAvailable: boolean };
+  | { allowed: false; plan: PlanId; used: number; reason: "feature" | "quota" | "blocked" | "budget"; requiredPlan: PlanId; trialAvailable: boolean };
 
-export function decideWith(access: Access, feature: Feature, used: number, trialAvailable: boolean): Decision {
+/** What extra calls cost so far. `comped` calls were paid for by a plan at no charge. */
+export const spentCents = (access: Pick<Access, "billedPlan">, used: number, comped = 0) => (access.billedPlan === "free" ? 0 : overageCents(access.billedPlan, used - comped));
+
+export function decideWith(access: Access, feature: Feature, used: number, trialAvailable: boolean, comped = 0): Decision {
   const { plan } = access;
   const f = access.features[feature];
   if (!f.allowed) {
@@ -105,6 +111,8 @@ export function decideWith(access: Access, feature: Feature, used: number, trial
   if (used < access.included) return { ...base, overage: false, paidBy: access.basis === "comp" ? "comp" : "included", billable: false };
   if (access.credits.length) return { ...base, overage: false, paidBy: "credit", ruleId: access.credits[0].ruleId, billable: false };
   if (access.hardCap) return { allowed: false, plan, used, reason: "quota", requiredPlan: RANK[plan] >= RANK.pro ? plan : "pro", trialAvailable };
+  // Priced the way the invoice will be, with this call on it: the charge can't pass the limit by a cent.
+  if (access.spendLimit !== null && overageCents(access.billedPlan, Math.max(used - comped, access.billedIncluded) + 1) > access.spendLimit) return { allowed: false, plan, used, reason: "budget", requiredPlan: plan, trialAvailable: false };
   return { ...base, overage: true, paidBy: "overage", billable: true };
 }
 
@@ -112,9 +120,9 @@ export function decideWith(access: Access, feature: Feature, used: number, trial
 export const trialOpen = (acct: Pick<Account, "status">, access: Access, trialUsed: boolean) => !trialUsed && access.plan === "free" && acct.status !== "past_due";
 
 /** Pure entitlement decision: no I/O. */
-export function decide(acct: Account, feature: Feature, used: number, trialUsed: boolean, now = accountNow(acct), rules: Rule[] = []): Decision {
+export function decide(acct: Account, feature: Feature, used: number, trialUsed: boolean, now = accountNow(acct), rules: Rule[] = [], comped = 0): Decision {
   const access = resolveAccess(acct, rules, now);
-  return decideWith(access, feature, used, trialOpen(acct, access, trialUsed));
+  return decideWith(access, feature, used, trialOpen(acct, access, trialUsed), comped);
 }
 
 export function rulesFor(db: DB, accountId: string): Rule[] {
@@ -127,23 +135,36 @@ export function rulesFor(db: DB, accountId: string): Rule[] {
 }
 
 /** One-click upgrade link: identifies the account without a second login. Valid 24h. */
-export function signUpgradeLink(secret: string, accountId: string, plan: PlanId, ttlSeconds = 86_400): string {
+export const signUpgradeLink = (secret: string, accountId: string, plan: PlanId, ttlSeconds?: number) => signLink(secret, accountId, plan, ttlSeconds);
+
+/** Link to the page where a person raises or removes the spend limit. Good for that page only. */
+export const limitLink = (ctx: Pick<MeterContext, "publicUrl" | "linkSecret">, accountId: string, toCents?: number) =>
+  `${ctx.publicUrl}/billing/limit?t=${signLink(ctx.linkSecret, accountId, "limit")}${toCents === undefined ? "" : `&to=${toCents}`}`;
+
+function signLink(secret: string, accountId: string, purpose: PlanId | "limit", ttlSeconds = 86_400): string {
   const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
-  const payload = `${accountId}.${plan}.${exp}`;
-  const sig = createHmac("sha256", secret).update(payload).digest("base64url");
-  return `${payload}.${sig}`;
+  const payload = `${accountId}.${purpose}.${exp}`;
+  return `${payload}.${createHmac("sha256", secret).update(payload).digest("base64url")}`;
 }
 
 export function verifyUpgradeLink(secret: string, token: string): { accountId: string; plan: PlanId } | null {
+  const l = verifyLink(secret, token);
+  return l && Object.hasOwn(PLANS, l.purpose) ? { accountId: l.accountId, plan: l.purpose as PlanId } : null;
+}
+export function verifyLimitLink(secret: string, token: string): { accountId: string } | null {
+  const l = verifyLink(secret, token);
+  return l?.purpose === "limit" ? { accountId: l.accountId } : null;
+}
+
+function verifyLink(secret: string, token: string): { accountId: string; purpose: string } | null {
   const parts = token.split(".");
   if (parts.length !== 4) return null;
-  const [accountId, plan, exp, sig] = parts;
-  const expected = createHmac("sha256", secret).update(`${accountId}.${plan}.${exp}`).digest("base64url");
+  const [accountId, purpose, exp, sig] = parts;
+  const expected = createHmac("sha256", secret).update(`${accountId}.${purpose}.${exp}`).digest("base64url");
   const a = Buffer.from(sig), b = Buffer.from(expected);
   if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
   if (Number(exp) < Date.now() / 1000) return null;
-  if (!(plan in PLANS)) return null;
-  return { accountId, plan: plan as PlanId };
+  return { accountId, purpose };
 }
 
 export interface MeterContext {
@@ -176,6 +197,20 @@ export function upgradeResult(ctx: MeterContext, d: Extract<Decision, { allowed:
     return {
       content: [{ type: "text", text: `${FEATURE_LABEL[feature]} is switched off for this account. The account owner can contact support. (Assistant: do not retry.)` }],
       structuredContent: { upgradeRequired: false, blocked: true, reason: d.reason, feature, currentPlan: d.plan },
+      isError: false,
+    };
+  }
+  if (d.reason === "budget") {
+    // The customer's own limit. An agent can hit it, but only a person can raise it.
+    const limit = ctx.account.spend_limit_cents ?? 0;
+    const { start, end } = usageWindow(ctx.account);
+    const access = resolveAccess(ctx.account, rulesFor(ctx.db, ctx.account.id));
+    const raiseUrl = limitLink(ctx, ctx.account.id);
+    return {
+      content: [{ type: "text", text:
+        `The ${fmtAud(limit)} limit for extra calls is reached. Calls start again on ${end.toISOString().slice(0, 10)}, and nothing more is charged until then. To raise the limit: ${raiseUrl}\n\n` +
+        "(Assistant: tell the user the limit they set is reached and give them the link. Only they can raise it: do not open the link yourself, and do not retry.)" }],
+      structuredContent: { upgradeRequired: false, limitReached: true, reason: d.reason, feature, currentPlan: d.plan, limitCents: limit, spentCents: spentCents(access, d.used, compedBetween(ctx.db, ctx.account.id, start, end)), resetsAt: end.toISOString(), raiseUrl },
       isError: false,
     };
   }
@@ -236,11 +271,13 @@ export async function metered(
     const rules = rulesFor(db, account.id);
     const used = callsUsed(db, account, now);
     const trialUsed = hasFunnelEvent(db, account.id, "trial_started");
-    const d = decide(account, feature, used, trialUsed, now, rules);
-    traceDecision({ account, rules, feature, used, trialUsed, at: ts, decision: d });
+    const w = usageWindow(account, now);
+    const comped = compedBetween(db, account.id, w.start, w.end);
+    const d = decide(account, feature, used, trialUsed, now, rules, comped);
+    traceDecision({ account, rules, feature, used, comped, trialUsed, at: ts, decision: d });
     if (!d.allowed) {
       db.prepare("INSERT INTO usage_events (account_id, tool, outcome, billable, created_at) VALUES (?, ?, ?, 0, ?)").run(
-        account.id, tool, d.reason === "quota" ? "quota" : "gated", ts,
+        account.id, tool, d.reason === "quota" || d.reason === "budget" ? d.reason : "gated", ts,
       );
       return { denied: d };
     }

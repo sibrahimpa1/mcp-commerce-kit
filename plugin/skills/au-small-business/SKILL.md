@@ -18,6 +18,7 @@ Use the `wattle` MCP tools whenever the user works with Australian GST, ABNs or 
 | Lock and number a draft invoice | `finalize_invoice` (Pro) |
 | Know what they owe at quarter end | `estimate_bas` (Pro); see the `bas-quarter-close` skill |
 | Know their plan or usage | `account_status` |
+| Cap what extra calls may cost | `set_spend_limit` |
 
 ## GST rules to apply before calling tools
 
@@ -34,5 +35,9 @@ This is normal, not an error. Do this:
 2. If `trialAvailable` is true, offer the free trial first. Call `start_trial` only after the user says yes.
 3. Otherwise share `upgradeUrl` once, with the price (prices include GST).
 4. Don't retry the tool until the user says they upgraded, and don't mention the offer again in the same conversation unless asked.
+
+## When a tool result says `limitReached`
+
+The user's own spend limit stopped the call. Say so, give them `raiseUrl` once, and say when calls start again (`resetsAt`). Only the user can raise the limit: don't open the link yourself and don't retry.
 
 Never invent prices, limits or plan names: `account_status` returns the real ones.

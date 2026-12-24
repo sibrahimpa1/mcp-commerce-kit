@@ -1,12 +1,13 @@
 import express, { Router } from "express";
 import type { Config } from "../config.js";
 import type { DB } from "../db.js";
-import { getAccount, usageWindow, type Account } from "../accounts.js";
+import { callsUsed, compedBetween, getAccount, usageWindow, type Account } from "../accounts.js";
 import { PLANS, exGst, type PlanId } from "./plans.js";
-import { verifyUpgradeLink } from "./entitlements.js";
+import { resolveAccess, rulesFor, spentCents, verifyLimitLink, verifyUpgradeLink } from "./entitlements.js";
+import { Refused, setSpendLimit } from "./subscriptions.js";
 import { DemoBilling, hasLiveSubscription, receiveWebhook, signPayload, type BillingProvider } from "./stripe.js";
 import { rateLimit, sameOriginOnly } from "../http.js";
-import { fmtAud } from "../domain/gst.js";
+import { dollarsToCents, fmtAud } from "../domain/gst.js";
 import { esc, page } from "../web/page.js";
 import { brandFor, resellerOf } from "../partners/partners.js";
 import { checkoutEvents, covers, quote, settle, type Quote } from "./checkout.js";
@@ -56,6 +57,53 @@ export function billingRouter(cfg: Config, db: DB, billing: BillingProvider): Ro
     }
   });
 
+  // --- Spend limit: the one change an assistant can't make for its user.
+  const MAX_LIMIT = 10_000;
+  function limitPage(acct: Account, token: string, o: { to?: number; typed?: string; error?: string } = {}) {
+    const access = resolveAccess(acct, rulesFor(db, acct.id)), { start, end } = usageWindow(acct);
+    const now = acct.spend_limit_cents ?? null;
+    const spent = spentCents(access, callsUsed(db, acct), compedBetween(db, acct.id, start, end));
+    const t = `<input type="hidden" name="t" value="${esc(token)}">`;
+    return page("Spend limit", `<h1>Limit for extra calls</h1>
+      <p>Calls stop when they would cost more than this in one billing period.</p>
+      <table>
+        ${access.billedPlan === "free" ? "" : `<tr><td>Spent, until ${esc(end.toISOString().slice(0, 10))}</td><td>${fmtAud(spent)}</td></tr>`}
+        <tr class="total"><td>Limit now</td><td>${now === null ? "None" : fmtAud(now)}</td></tr>
+      </table>
+      <form method="post" action="/billing/limit">${t}
+        <label for="limit">New limit, A$</label><input id="limit" name="limit" inputmode="decimal" autocomplete="off" required maxlength="9" value="${esc(o.typed ?? (o.to === undefined ? "" : (o.to / 100).toFixed(2)))}"${o.error ? ' aria-describedby="error" aria-invalid="true"' : ""}>
+        ${o.error ? `<p id="error" class="warn" role="alert">${esc(o.error)}</p>` : ""}
+        <button type="submit">Save limit</button>
+      </form>
+      ${now === null ? "" : `<form method="post" action="/billing/limit">${t}<input type="hidden" name="remove" value="1"><button type="submit" class="quiet">Remove the limit</button></form>`}`, { brand: brandFor(db, acct) });
+  }
+  const linked = (token: unknown) => { const l = verifyLimitLink(cfg.linkSecret, String(token ?? "")); return l && getAccount(db, l.accountId); };
+  const expired = () => page("Link expired", "<h1>This link has expired</h1><p>Ask your assistant for a new one.</p>");
+
+  r.get("/billing/limit", (req, res) => {
+    const acct = linked(req.query.t);
+    if (!acct) { res.status(400).send(expired()); return; }
+    const to = Number(req.query.to ?? NaN);
+    res.send(limitPage(acct, String(req.query.t), { to: Number.isInteger(to) && to >= 0 && to <= MAX_LIMIT * 100 ? to : undefined }));
+  });
+  r.post("/billing/limit", express.urlencoded({ extended: false, limit: "4kb" }), (req, res) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const acct = linked(b.t);
+    if (!acct) { res.status(400).send(expired()); return; }
+    const typed = String(b.limit ?? "").replace(/^\s*A?\$|\s/g, "");
+    const cents = b.remove ? null : dollarsToCents(Number(typed));
+    if (cents !== null && (!/^\d+(\.\d{1,2})?$/.test(typed) || cents > MAX_LIMIT * 100)) { res.status(400).send(limitPage(acct, String(b.t), { typed: String(b.limit ?? "").slice(0, 9), error: `Enter an amount from 0 to ${MAX_LIMIT.toLocaleString("en-AU")}.` })); return; }
+    try {
+      // Saving the limit it already has is not an error for the customer.
+      if (cents !== (acct.spend_limit_cents ?? null)) setSpendLimit(db, acct.id, undefined, cents, "customer");
+    } catch (e) {
+      if (!(e instanceof Refused)) throw e;
+      res.status(409).send(page("Spend limit", `<h1>${esc(e.message)}</h1>`, { brand: brandFor(db, acct) }));
+      return;
+    }
+    res.send(page("Saved", `<h1>${cents === null ? "Limit removed" : `Extra calls stop at ${fmtAud(cents)}`}</h1><p>Go back to your chat and carry on.</p>`, { brand: brandFor(db, acct) }));
+  });
+
   interface Session { id: string; account_id: string; plan: PlanId; status: "open" | "complete" }
   const session = (id: unknown) => db.prepare("SELECT * FROM checkout_sessions WHERE id = ?").get(String(id)) as Session | undefined;
   const missing = () => page("Not found", "<h1>Checkout session not found</h1>");
@@ -66,7 +114,7 @@ export function billingRouter(cfg: Config, db: DB, billing: BillingProvider): Ro
     return page(
       "Checkout",
       `<h1>${esc(title)}</h1>
-       <p>${plan.includedCalls.toLocaleString("en-AU")} calls a month, then ${plan.overageCentsPerCall}¢ each</p>
+       <p>${plan.includedCalls.toLocaleString("en-AU")} calls a month, then ${plan.overageCentsPerCall}¢ each${acct.spend_limit_cents == null ? "" : `, up to ${fmtAud(acct.spend_limit_cents)}`}</p>
        <table>
          ${q.kind === "start" && q.lines.length === 1 ? `<tr><td>${esc(plan.name)} plan, monthly</td><td>${fmtAud(net)}</td></tr>` : q.lines.map((l) => `<tr><td>${esc(l.label)}</td><td>${fmtAud(l.cents)}</td></tr>`).join("\n         ")}
          <tr><td>${q.kind === "start" && q.lines.length === 1 ? "GST (10%)" : "Includes GST"}</td><td>${fmtAud(q.totalCents - net)}</td></tr>

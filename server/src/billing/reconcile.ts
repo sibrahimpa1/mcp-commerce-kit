@@ -1,8 +1,7 @@
 import { nowIso, type DB } from "../db.js";
 import { getAccount, type Account } from "../accounts.js";
 import { sendBatch, type MeterBatch } from "./metering.js";
-import { overageCents } from "./lifecycle.js";
-import { exGst } from "./plans.js";
+import { exGst, overageCents } from "./plans.js";
 import type { BillingProvider } from "./stripe.js";
 import { addBalance } from "./subscriptions.js";
 

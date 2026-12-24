@@ -5,6 +5,8 @@ import { rulesFor, type Rule } from "./entitlements.js";
 import { previewChange, step, type Env, type InvoiceDraft, type Step } from "./lifecycle.js";
 import { PLANS, exGst, type PlanId } from "./plans.js";
 import { recordRevenue } from "./revenue.js";
+import { fmtAud } from "../domain/gst.js";
+import { resellerOf } from "../partners/partners.js";
 
 const shortDate = (d: Date) => d.toLocaleDateString("en-AU", { day: "numeric", month: "short", timeZone: "UTC" });
 
@@ -20,7 +22,7 @@ export function envFor(db: DB, a: Account): Env {
 
 const STATE = [
   "plan", "status", "trial_ends_at", "period_start", "period_end", "grace_ends_at", "anchor_day", "cancel_at_period_end", "pending_plan", "card",
-  "dunning_attempt", "balance_cents", "stripe_subscription_id", "ended_subscription_id", "test_clock", "clock_snapshot",
+  "dunning_attempt", "balance_cents", "stripe_subscription_id", "ended_subscription_id", "spend_limit_cents", "test_clock", "clock_snapshot",
 ] as const;
 
 function writeState(db: DB, id: string, a: Account) {
@@ -190,6 +192,18 @@ export function setCard(db: DB, id: string, version: number | undefined, card: "
       bookMonth(db, { ...a, status: "active" });
     }
     return pays ? "New card, overdue invoice paid" : card === "ok" ? "Card accepted" : "Card declines the next charge";
+  });
+}
+
+/** Cap what extra calls may cost in a period. Null removes the cap. */
+export function setSpendLimit(db: DB, id: string, version: number | undefined, cents: number | null, actor?: "assistant" | "customer") {
+  return mutate(db, id, { version, action: "limit", actor }, (a) => {
+    const seller = resellerOf(db, a);
+    if (seller) throw new Refused(`${seller} pays for this account's calls, so there is no limit to set.`);
+    const was = a.spend_limit_cents ?? null;
+    if (was === cents) throw new Refused(cents === null ? "There is no limit." : `The limit is already ${fmtAud(cents)}.`);
+    writeState(db, id, { ...a, spend_limit_cents: cents });
+    return cents === null ? `Spend limit of ${fmtAud(was!)} removed` : was === null ? `Spend limit set to ${fmtAud(cents)}` : `Spend limit ${fmtAud(was)} to ${fmtAud(cents)}`;
   });
 }
 

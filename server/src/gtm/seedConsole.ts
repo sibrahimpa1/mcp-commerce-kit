@@ -1,8 +1,8 @@
 import type { DB } from "../db.js";
 import { GRACE_DAYS, addMonths, callsUsed, getAccount, usageWindow, type Account } from "../accounts.js";
 import { decide, rulesFor, type Rule } from "../billing/entitlements.js";
-import { exGst, PLANS, type Feature, type PlanId } from "../billing/plans.js";
-import { RETRY_DAYS, overageCents } from "../billing/lifecycle.js";
+import { callsWithin, exGst, overageCents, PLANS, type Feature, type PlanId } from "../billing/plans.js";
+import { RETRY_DAYS } from "../billing/lifecycle.js";
 import type { Trace } from "../console/requests.js";
 import { mulberry32 } from "./seed.js";
 
@@ -105,6 +105,23 @@ export function seedConsole(db: DB, now = new Date()) {
       if (have < target) db.prepare("INSERT INTO usage_daily (account_id, day, calls) VALUES (?, ?, ?) ON CONFLICT(account_id, day) DO UPDATE SET calls = calls + excluded.calls").run(a.id, today, target - have);
     });
 
+    // --- Spend limits: one reached, one close, one with room.
+    const over = rest.slice(0, 46).filter((a) => ![rest[1], rest[3], rest[9], rest[14], rest[21], shrinking].includes(a)).map((a) => ({ a, used: callsUsed(db, getAccount(db, a.id)!, now), start: Date.parse(getAccount(db, a.id)!.period_start) }))
+      .filter((x) => T - x.start > 4 * DAY).sort((x, y) => y.used / PLANS[y.a.plan].includedCalls - x.used / PLANS[x.a.plan].includedCalls);
+    const limited: Account[] = [];
+    ([[500, 1], [1000, 0.86], [2000, 0.3]] as const).forEach(([cents, share], i) => {
+      const x = over[i];
+      if (!x) return;
+      limited.push(x.a);
+      const included = PLANS[x.a.plan].includedCalls;
+      // The heaviest users may be past a round number already; then their limit is the next one up.
+      let limit: number = cents;
+      while (callsWithin(x.a.plan, limit) * share < x.used - included * (1 - share)) limit += 500;
+      const target = Math.floor(included + (callsWithin(x.a.plan, limit) - included) * share);
+      if (target > x.used) db.prepare("INSERT INTO usage_daily (account_id, day, calls) VALUES (?, ?, ?) ON CONFLICT(account_id, day) DO UPDATE SET calls = calls + excluded.calls").run(x.a.id, iso(Math.max(x.start + DAY, T - 2 * DAY)).slice(0, 10), target - x.used);
+      db.prepare("UPDATE accounts SET spend_limit_cents = ? WHERE id = ?").run(limit, x.a.id);
+    });
+
     // --- Exceptions to the price book.
     const rule = db.prepare("INSERT INTO entitlement_rules (id, account_id, kind, feature, plan, amount, reason, starts_at, ends_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     const grantRule = (a: Account | undefined, r: Partial<Rule> & { kind: Rule["kind"]; reason: string }, from: number, to: number | null) => {
@@ -156,21 +173,23 @@ export function seedConsole(db: DB, now = new Date()) {
     };
     const times = Array.from({ length: 420 }, () => T - Math.pow(rand(), 1.6) * DAY).sort((x, y) => x - y);
     const weight = TOOLS.reduce((s, t) => s + t[2], 0);
-    for (const t of times) {
-      const roll = rand();
+    const capped = sessions.find((x) => x.a.id === limited[0]?.id);
+    const forced = capped ? [40, 21, 9].map((min) => ({ t: T - min * 60_000, s: capped })) : [];
+    for (const { t, s: must } of [...times.map((t) => ({ t, s: undefined as (typeof sessions)[number] | undefined })), ...forced].sort((x, y) => x.t - y.t)) {
+      const roll = must ? 1 : rand();
       if (roll < 0.03) { insReq.run(iso(t), null, null, null, "unauthenticated", null, "denied", 401, Math.round(6 + rand() * 10) / 10, null, null); continue; }
-      const s = pick(sessions);
+      const s = must ?? pick(sessions);
       if (roll < 0.17) { insReq.run(iso(t), s.a.id, s.client, s.id, "tools/list", null, "ok", 200, Math.round(20 + rand() * 40) / 10, null, null); continue; }
       let w = rand() * weight;
-      const [tool, feature] = TOOLS.find((x) => (w -= x[2]) < 0) ?? TOOLS[0];
+      const [tool, feature] = must ? TOOLS[0] : TOOLS.find((x) => (w -= x[2]) < 0) ?? TOOLS[0];
       const f = factsOf(s.a.id);
       const { start } = usageWindow(f.acct, now);
       const used = t < start.getTime() ? 0 : Math.max(0, f.used - Math.floor(((T - t) / DAY) * 6));
       const d = decide(f.acct, feature, used, f.trialUsed, new Date(t), f.rules.filter((r) => Date.parse(r.starts_at) <= t));
-      const { plan, status, period_start, period_end, trial_ends_at, grace_ends_at, anchor_day } = f.acct;
-      const trace: Trace = { feature, used, trialUsed: f.trialUsed, at: iso(t), decision: d, account: { plan, status, period_start, period_end, trial_ends_at, grace_ends_at, anchor_day, test_clock: null }, rules: f.rules };
+      const { plan, status, period_start, period_end, trial_ends_at, grace_ends_at, anchor_day, spend_limit_cents } = f.acct;
+      const trace: Trace = { feature, used, trialUsed: f.trialUsed, at: iso(t), decision: d, account: { plan, status, period_start, period_end, trial_ends_at, grace_ends_at, anchor_day, test_clock: null, spend_limit_cents }, rules: f.rules };
       const err = d.allowed && rand() < 0.02;
-      insReq.run(iso(t), s.a.id, s.client, s.id, "tools/call", tool, err ? "error" : d.allowed ? "ok" : d.reason === "quota" ? "quota" : "gated", 200, Math.round(30 + rand() * (tool === "check_abns_bulk" ? 400 : 140)) / 10, JSON.stringify(ARGS[tool]), JSON.stringify(trace));
+      insReq.run(iso(t), s.a.id, s.client, s.id, "tools/call", tool, err ? "error" : d.allowed ? "ok" : d.reason === "quota" || d.reason === "budget" ? d.reason : "gated", 200, Math.round(30 + rand() * (tool === "check_abns_bulk" ? 400 : 140)) / 10, JSON.stringify(ARGS[tool]), JSON.stringify(trace));
     }
 
     // --- Webhook deliveries.

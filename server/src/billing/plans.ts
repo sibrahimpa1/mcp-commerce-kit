@@ -65,6 +65,16 @@ export const PLANS: Record<PlanId, Plan> = {
   },
 };
 
+/** What calls above the allowance cost, GST included. */
+export const overageCents = (plan: PlanId, calls: number) => Math.round(Math.max(0, calls - PLANS[plan].includedCalls) * PLANS[plan].overageCentsPerCall);
+
+/** The most calls in a period that keep extra charges within a limit. */
+export function callsWithin(plan: PlanId, limitCents: number): number {
+  let n = PLANS[plan].includedCalls + Math.ceil((limitCents + 1) / PLANS[plan].overageCentsPerCall);
+  while (overageCents(plan, n) > limitCents) n--;
+  return n;
+}
+
 export const TRIAL_DAYS = 14;
 export const TRIAL_PLAN: PlanId = "pro";
 

@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { loadConfig } from "./config.js";
 import { openDb } from "./db.js";
 import { createApp } from "./app.js";
@@ -6,6 +7,7 @@ import { seedIfEmpty } from "./gtm/seed.js";
 import { runJobs } from "./jobs.js";
 
 const cfg = loadConfig();
+if (cfg.dashboardDir) cfg.dashboardDir = resolve(cfg.dashboardDir); // sendFile refuses a relative path
 const db = openDb(cfg.databasePath);
 recoverUsage(db);
 if (cfg.seedOnBoot) {

@@ -96,6 +96,16 @@ for (const width of process.argv.length > 2 ? process.argv.slice(2).map(Number) 
     await p.goto(`${B}#accounts/${ids.pro}`); await p.locator(".menu summary", { hasText: "More" }).click(); await p.getByRole("button", { name: "Decline the next charge" }).click(); await toast("The next charge will be declined");
     await p.locator(".steps", { hasText: "Card declined" }).waitFor();
   });
+  await step("spend limit reached, raised, undone", async () => {
+    const capped = (await get("/api/console/accounts?filter=attention")).rows.find((r) => r.reason === "limit_reached").id;
+    await p.goto(`${B}#requests/account:${capped}`); await p.getByRole("button", { name: "Test call" }).click(); await p.getByRole("button", { name: "Send call" }).click(); await p.locator("dialog").waitFor({ state: "detached" }); await p.getByText(/for extra calls is reached/).waitFor();
+    await p.goto(`${B}#accounts/${capped}`); await p.locator(".spend").getByText("Calls stopped").waitFor();
+    if (SHOTS) { await p.locator(".spend").scrollIntoViewIfNeeded(); await p.screenshot({ path: `${SHOTS}/${width}-spend-card.png` }); }
+    await p.getByRole("button", { name: "Change limit" }).click(); await p.getByLabel(/^Most that extra calls/).fill("nope"); await p.getByText("From 0 to 10,000").waitFor();
+    await p.getByRole("button", { name: "A$50", exact: true }).click(); if (SHOTS) await p.screenshot({ path: `${SHOTS}/${width}-limit-dialog.png` });
+    await p.getByRole("button", { name: "Save limit" }).click(); await toast("Extra calls stop at A$50.00"); await p.locator(".spend").getByText("Calls stopped").waitFor({ state: "detached" });
+    await p.locator(".toast").getByRole("button", { name: "Undo" }).click(); await toast("Undone"); await p.locator(".spend").getByText("Calls stopped").waitFor();
+  });
   await step("test call and its decision", async () => {
     await p.goto(`${B}#requests/account:${ids.near}`); await p.getByRole("button", { name: "Test call" }).click(); await p.locator("dialog select").nth(1).selectOption("check_abns_bulk");
     await p.getByRole("button", { name: "Send call" }).click(); await p.getByText("Same call on another plan").waitFor(); await p.getByText("Bulk ABN check needs Business").waitFor();
@@ -121,17 +131,31 @@ for (const width of process.argv.length > 2 ? process.argv.slice(2).map(Number) 
   });
 
   const view = p.frameLocator("iframe.app");
+  // The browser sends a click to the page instead of the frame for a few milliseconds after the frame grows.
+  const settled = async () => { await view.getByRole("button", { name: /inalise|Upgrade/ }).first().waitFor(); await p.waitForTimeout(400); };
   await step("invoice in the chat", async () => { if (width < 861) await p.goto(`${B}chat/`); else await p.getByRole("link", { name: "Assistant" }).click(); await view.getByRole("button", { name: "Finalise invoice" }).waitFor(); await view.getByText("Draft · made with Wattle Free").waitFor(); });
+  await step("tab through the invoice", async () => {
+    await view.getByLabel("Quantity, line 1").fill("19"); await p.keyboard.press("Tab"); await view.getByText("A$1,201.00").waitFor();
+    await view.locator('[aria-label="Unit price, line 1"]:focus').waitFor();
+  });
   await step("edit, offer, trial, finalise", async () => {
-    await view.getByLabel("Quantity, line 1").fill("20"); await view.getByLabel("Quantity, line 1").blur(); await view.getByText("A$1,247.20").waitFor();
-    await view.getByRole("button", { name: "Save and finalise" }).click(); await view.getByText("Finalising is a Pro feature").waitFor();
-    await view.getByRole("button", { name: "Start free trial" }).click(); await view.getByText("Finalised as INV-0001").waitFor();
+    // Straight from the field to the button, one click.
+    await view.getByLabel("Quantity, line 1").fill("20"); await view.getByRole("button", { name: "Save and finalise" }).click(); await view.getByText("A$1,247.20").waitFor(); await view.getByText("Finalising is a Pro feature").waitFor();
+    await settled(); await view.getByRole("button", { name: "Start free trial" }).click(); await view.getByText("Finalised as INV-0001").waitFor();
     await p.reload(); await view.getByText("Finalised as INV-0001").waitFor();
   });
   await step("plan card, a refused question and a served one", async () => {
     await p.getByText("Pro trial", { exact: true }).waitFor();
     await p.getByRole("button", { name: "Check my suppliers" }).click(); await p.getByRole("button", { name: "Get Business" }).waitFor();
     await p.getByRole("button", { name: "Estimate my BAS" }).click(); await p.getByText("A$2,350.00").waitFor();
+  });
+  await step("a spend limit the assistant can set but not raise", async () => {
+    await p.getByRole("button", { name: "Cap extra calls at A$5" }).click(); await p.getByText("Extra calls stop at A$5.00").waitFor(); await p.getByText("A$0.00 of A$5.00").waitFor();
+    await p.getByRole("button", { name: "Raise the cap to A$20" }).click();
+    const [tab] = await Promise.all([ctx.waitForEvent("page"), p.getByRole("button", { name: "Raise it to A$20.00" }).click()]);
+    await tab.getByLabel("New limit, A$").fill("lots"); await tab.getByRole("button", { name: "Save limit" }).click().catch(() => {}); await tab.getByText("Enter an amount").waitFor();
+    if (SHOTS) await tab.screenshot({ path: `${SHOTS}/${width}-limit-page.png` });
+    await tab.getByLabel("New limit, A$").fill("20"); await tab.getByRole("button", { name: "Save limit" }).click(); await tab.getByRole("heading", { name: "Extra calls stop at A$20.00" }).waitFor(); await tab.close();
   });
   await step("the console shows the chat's customer", async () => {
     const id = (await get("/api/console/accounts?filter=all&q=owner@saltbush.example")).rows[0].id;
@@ -140,10 +164,11 @@ for (const width of process.argv.length > 2 ? process.argv.slice(2).map(Number) 
   await step("sign in as someone else, upgrade at checkout", async () => {
     await p.goto(`${B}chat/`); await p.getByRole("button", { name: "Sign out" }).click(); await p.getByLabel("Work email").fill("second@client.example"); await p.getByRole("button", { name: "Allow" }).click();
     await view.getByRole("button", { name: "Finalise invoice" }).click();
+    await view.getByText("Finalising is a Pro feature").waitFor(); await settled();
     const [shop] = await Promise.all([ctx.waitForEvent("page"), view.getByRole("button", { name: "Upgrade to Pro" }).click()]);
     await shop.getByText("Demo checkout. No card, no real payment.").waitFor(); await shop.reload();
     await shop.getByRole("button", { name: /^Pay/ }).click(); await shop.getByRole("heading", { name: "You're upgraded" }).waitFor(); await shop.close();
-    await p.getByRole("button", { name: "New invoice" }).click(); await view.getByRole("button", { name: "Finalise invoice" }).click(); await view.getByText("Finalised as INV-0001").waitFor();
+    await Promise.all([p.waitForEvent("load"), p.getByRole("button", { name: "New invoice" }).click()]); await settled(); await view.getByRole("button", { name: "Finalise invoice" }).click(); await view.getByText("Finalised as INV-0001").waitFor();
   });
   await step("reset", async () => {
     await p.goto(`${B}#settings`); await p.locator("main").getByRole("button", { name: "Reset demo" }).click(); await p.getByText(/^Payment overdue/).first().waitFor();

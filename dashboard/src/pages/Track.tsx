@@ -94,7 +94,7 @@ export function Track({ d, at, onMove }: { d: Detail; at: number; onMove: (t: nu
                 {p.projected !== null && p.projected > p.used && <rect x={x(a)} y={yCalls + LANE.calls - h(p.projected)} width={width} height={h(p.projected)} className="pace" />}
                 <rect x={x(a)} y={yCalls + LANE.calls - h(p.used)} width={width} height={h(p.used)} className={p.used > p.included ? "used over" : "used"} fill={`url(#${id}used)`} />
                 {top > p.included && <line x1={x(a)} x2={x(a) + width} y1={yCalls + LANE.calls - h(p.included)} y2={yCalls + LANE.calls - h(p.included)} className="limit" />}
-                {width > text.length * 7 + 12 && <text x={x(a) + 12} y={yCalls + 18}>{text}</text>}
+                {width > text.length * 7 + 12 && <text x={x(a) + 12} y={yCalls + 18} className={p.used > p.included ? "in" : undefined}>{text}</text>}
               </g>
             );
           })}

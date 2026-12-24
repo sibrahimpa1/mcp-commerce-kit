@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { FEATURE, PLAN, ago, api, day, int, plural, stamp, time, useApi, type Decision, type Delivery, type DeliveryDetail, type ListRow, type Meta, type Outcome, type RequestDetail, type RequestRow } from "../api";
+import { FEATURE, PLAN, ago, api, aud, day, int, plural, stamp, time, useApi, type Decision, type Delivery, type DeliveryDetail, type ListRow, type Meta, type Outcome, type RequestDetail, type RequestRow } from "../api";
 import { Card, Dialog, Empty, Failed, Field, Head, Icon, Json, Loading, Pill, Segmented, Tile, go, useToast } from "../components/ui";
 import type { IconName } from "../icons";
 import { ruleText } from "./Track";
 
-const OUTCOME: Record<Outcome, string> = { ok: "Served", gated: "Needs a plan", quota: "Out of calls", error: "Failed", denied: "Not signed in" };
+const OUTCOME: Record<Outcome, string> = { ok: "Served", gated: "Needs a plan", quota: "Out of calls", budget: "Spend limit", error: "Failed", denied: "Not signed in" };
 const DELIVERY: Record<string, string> = { applied: "Applied", duplicate: "Duplicate", ignored: "Ignored", stale: "Out of date", unmatched: "No account", rejected: "Bad signature", failed: "Failed" };
 const mark = (o: string) => (o === "ok" || o === "applied" ? "good" : ["error", "failed", "rejected", "denied"].includes(o) ? "bad" : "warn");
 const SIGN: Record<string, IconName> = { good: "check", bad: "x", warn: "alert" };
@@ -52,7 +52,7 @@ export default function Requests({ view, id, meta }: { view: "requests" | "webho
   const [first, setFirst] = useState<{ view: string; id: string }>();
   const wide = window.matchMedia("(min-width: 861px)").matches;
   const shown = picked ?? (wide && first?.view === view ? first.id : undefined);
-  const onRows = useCallback((rows: { id: number; outcome: string }[]) => setFirst((f) => (f?.view === view ? f : { view, id: String((rows.find((r) => ["gated", "quota", "failed"].includes(r.outcome)) ?? rows[0]).id) })), [view]);
+  const onRows = useCallback((rows: { id: number; outcome: string }[]) => setFirst((f) => (f?.view === view ? f : { view, id: String((rows.find((r) => ["gated", "quota", "budget", "failed"].includes(r.outcome)) ?? rows[0]).id) })), [view]);
   return (
     <div className={`page requests ${picked ? "has-detail" : ""}`}>
       <Head title="Requests" sub={view === "requests" ? "Every call and why it was served or refused" : "Every billing event and what it changed"}>
@@ -124,7 +124,7 @@ const Path = ({ steps }: { steps: { key: string | number; tone: string; title: R
 const outcomeText = (d: Decision, included?: number) =>
   d.allowed
     ? { included: "Allowed, in the allowance", comp: "Allowed, at no charge", credit: "Allowed, from extra calls", overage: "Allowed, charged per call" }[d.paidBy]
-    : d.reason === "quota" ? `Refused, ${included ? `${int(included)} ` : ""}calls used up` : d.reason === "blocked" ? "Refused, blocked" : `Refused, needs ${PLAN[d.requiredPlan]}`;
+    : d.reason === "quota" ? `Refused, ${included ? `${int(included)} ` : ""}calls used up` : d.reason === "budget" ? "Refused, spend limit reached" : d.reason === "blocked" ? "Refused, blocked" : `Refused, needs ${PLAN[d.requiredPlan]}`;
 
 function Call({ id, meta, back }: { id: string; meta: Meta; back: string }) {
   const { data: r, error, reload } = useApi<RequestDetail>(`/api/console/requests/${encodeURIComponent(id)}`);
@@ -138,9 +138,11 @@ function Call({ id, meta, back }: { id: string; meta: Meta; back: string }) {
   if (t && d) {
     path.push(["Plan", "good", `${PLAN[d.plan]}${t.account.status === "trialing" ? ", trial" : t.account.status === "past_due" ? ", payment overdue" : ""}`]);
     if (rules.length) path.push(["Exceptions", "good", rules.map(ruleText).join(", ")]);
-    path.push(["Feature", !d.allowed && d.reason !== "quota" ? "bad" : "good", `${FEATURE[t.feature]}${!d.allowed && d.reason === "feature" ? ` needs ${PLAN[d.requiredPlan]}` : !d.allowed && d.reason === "blocked" ? " is blocked" : ""}`]);
-    if (d.allowed || d.reason === "quota") path.push(["Allowance", d.allowed ? "good" : "bad", `${int(d.used)} of ${int(incl(d.plan))} used before this call${d.allowed && d.paidBy === "credit" ? ", extra calls pay" : d.allowed && d.overage ? ", charged per call" : ""}`]);
+    path.push(["Feature", !d.allowed && d.reason !== "quota" && d.reason !== "budget" ? "bad" : "good", `${FEATURE[t.feature]}${!d.allowed && d.reason === "feature" ? ` needs ${PLAN[d.requiredPlan]}` : !d.allowed && d.reason === "blocked" ? " is blocked" : ""}`]);
+    if (d.allowed || d.reason === "quota" || d.reason === "budget") path.push(["Allowance", d.allowed ? "good" : d.reason === "budget" ? "warn" : "bad", `${int(d.used)} of ${int(incl(d.plan))} used before this call${d.allowed && d.paidBy === "credit" ? ", extra calls pay" : d.allowed && d.overage ? ", charged per call" : ""}`]);
   }
+  const limit = t?.account.spend_limit_cents;
+  if (d && limit != null && ((d.allowed && d.overage) || (!d.allowed && d.reason === "budget"))) path.push(["Spend limit", d.allowed ? "good" : "bad", d.allowed ? `Within ${aud(limit)} for extra calls` : `${aud(limit)} for extra calls is reached, set by the customer`]);
   path.push(["Result", mark(r.outcome), `${OUTCOME[r.outcome]}, HTTP ${r.status}`]);
   return (
     <article className="inspect">
@@ -238,18 +240,26 @@ function AccountPicker({ value, onChange }: { value?: string; onChange: (id: str
   );
 }
 
+/** False once the page has moved on, so a slow answer doesn't pull the reader back. */
+function useHere() {
+  const here = useRef(true);
+  useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
+  return here;
+}
+
 function CallDialog({ account, onClose, onDone }: { account?: string; onClose: () => void; onDone: (id: number | null) => void }) {
   const [acct, setAcct] = useState(account);
   const [tool, setTool] = useState("check_abn");
   const [args, setArgs] = useState(() => JSON.stringify(SAMPLES.check_abn, null, 2));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const here = useHere();
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     let parsed: unknown;
     try { parsed = JSON.parse(args); } catch { setError("The arguments are not valid JSON."); return; }
     setBusy(true); setError("");
-    try { onDone((await api<{ requestId: number | null }>("/api/console/call", { accountId: acct, tool, args: parsed })).requestId); }
+    try { const { requestId } = await api<{ requestId: number | null }>("/api/console/call", { accountId: acct, tool, args: parsed }); if (here.current) onDone(requestId); }
     catch (x) { setError((x as Error).message); setBusy(false); }
   };
   return (
@@ -269,12 +279,14 @@ function EventDialog({ onClose, onDone }: { onClose: () => void; onDone: (id: nu
   const [acct, setAcct] = useState<string>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const here = useHere();
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     setBusy(true); setError("");
     try {
-      onDone((await api<{ id: number }>("/api/console/deliveries/test", { accountId: acct, type: f.get("type"), plan: f.get("plan"), fault: f.get("fault") })).id);
+      const { id } = await api<{ id: number }>("/api/console/deliveries/test", { accountId: acct, type: f.get("type"), plan: f.get("plan"), fault: f.get("fault") });
+      if (here.current) onDone(id);
     } catch (x) { setError((x as Error).message); setBusy(false); }
   };
   return (

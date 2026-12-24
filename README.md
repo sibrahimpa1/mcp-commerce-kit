@@ -18,6 +18,10 @@ All data is synthetic. Stripe runs in test mode only; live keys are refused at s
 
 ![A refused call, the step that refused it, and the same call on other plans](docs/screenshots/requests.png)
 
+**Spend limits.** An agent can call a tool a thousand times without anyone watching the bill. A customer can cap what extra calls cost in a billing period. The call that would go over the cap is refused, not billed, also when many arrive at once. The assistant may set or lower the cap when asked; raising it takes a person, on a page the assistant links to. The console shows who is stopped, who is close, and the day the cap will be reached.
+
+![An account stopped at its spend limit, with what it spent and when calls start again](docs/screenshots/spend-limit.png)
+
 **Metering.** Our ledger against the meter, day by day. Differences are explained (never sent, lost after sending, metered twice), priced, and fixed without billing anyone twice.
 
 ![Metering reconciliation](docs/screenshots/metering.png)
@@ -79,7 +83,7 @@ TypeScript, the MCP TypeScript SDK v2, Express, Node's built-in SQLite, Stripe, 
 
 - **One decision function.** [`entitlements.ts`](server/src/billing/entitlements.ts) is pure: account, rules and time in, access out. Live calls, the inspector's comparison and the timeline all use it, so they can't disagree.
 - **One lifecycle.** [`lifecycle.ts`](server/src/billing/lifecycle.ts) is a state machine for trials, renewals, proration, retries and grace. It drives demo billing, the test clock and the forecast.
-- **Decide and count together.** The allowance check and the usage row are one transaction, so two calls at once can't both take the last free one.
+- **Decide and count together.** The allowance check, the spend limit and the usage row are one transaction, so two calls at once can't both take the last free one or the last cent.
 - **At-least-once metering, billed once.** Usage is closed into batches with a fixed ID before it is sent. A batch whose outcome is unknown for longer than Stripe de-duplicates is held for reconciliation instead of being resent.
 - **Webhooks in any order.** Events are verified, applied once, and dropped when older than the last change. A failed one answers 500 and can be replayed.
 - **Tokens.** Bound to this server, stored hashed, rotated on refresh. Reusing an old refresh token ends that session. Client metadata documents are fetched with private addresses blocked and DNS pinned.
@@ -98,6 +102,8 @@ The end-to-end suite drives the server with the official MCP client SDK. No netw
 ## Limits
 
 - Sign-in accepts any email. A public deployment needs an identity provider in its place, and the server refuses to start on a public address without an explicit override.
+- The link to raise a spend limit keeps the assistant from doing it through its tools. An agent that can also browse the web and submit forms could still open the link; a public deployment should ask for sign-in there.
+- A spend limit covers calls metered here. In Stripe mode the invoice is made by Stripe from the same usage, and its rounding is Stripe's. Clients of a reseller have no limit of their own.
 - The console has one operator key, not user accounts with roles.
 - With a Stripe key, subscriptions are changed in Stripe; plan changes, cancellation and the test clock in the console work in demo billing only. Stripe reports meter totals per customer, so a difference there is shown but not traced to a single event.
 - Reconciliation prices differences by calendar month, while invoices follow each customer's billing period.

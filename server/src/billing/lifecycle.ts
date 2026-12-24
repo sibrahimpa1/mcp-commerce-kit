@@ -1,6 +1,6 @@
 import { GRACE_DAYS, addMonths, usageWindow, type Account } from "../accounts.js";
 import { resolveAccess, type Access, type Rule } from "./entitlements.js";
-import { PLANS, type PlanId } from "./plans.js";
+import { PLANS, overageCents, type PlanId } from "./plans.js";
 
 /**
  * Subscription lifecycle as a pure state machine. Given an account and a time,
@@ -25,7 +25,6 @@ export interface Env {
 }
 
 export const planPrice = (plan: PlanId, rate: number) => Math.round(PLANS[plan].monthlyCents * rate);
-export const overageCents = (plan: PlanId, calls: number) => Math.round(Math.max(0, calls - PLANS[plan].includedCalls) * PLANS[plan].overageCentsPerCall);
 
 export function invoice(kind: InvoiceDraft["kind"], status: InvoiceDraft["status"], lines: InvoiceLine[], balance: number): { draft: InvoiceDraft; balance: number } {
   const sum = lines.reduce((n, l) => n + l.cents, 0);
