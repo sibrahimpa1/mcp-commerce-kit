@@ -77,12 +77,12 @@ function render() {
       <div class="grand"><span>Total (AUD)</span><span>${aud(t.inc)}</span></div>
     </div>
     <div class="checks">${inv.compliance.ok
-      ? `<span class="ok">✓ Meets ATO tax-invoice requirements</span>`
+      ? `<span class="ok">Meets ATO tax-invoice requirements</span>`
       : `<b>Fix before sending:</b><ul>${inv.compliance.issues.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`}</div>
   </section>
   ${state.upgrade ? upsell(state.upgrade) : ""}
   <div class="bar">
-    ${r.finalized ? `<span class="status">✓ Finalised as ${esc(inv.number)}</span>` : state.upgrade ? "" : `<button id="finalize" ${state.busy ? "disabled" : ""}>${state.dirty ? "Save and finalise" : "Finalise invoice"}</button>`}
+    ${r.finalized ? `<span class="status">Finalised as ${esc(inv.number)}</span>` : state.upgrade ? "" : `<button id="finalize" ${state.busy ? "disabled" : ""}>${state.dirty ? "Save and finalise" : "Finalise invoice"}</button>`}
     <span class="status">${esc(state.status)}</span>
   </div>`;
   root.querySelectorAll<HTMLInputElement>("input[data-i]").forEach((el) => el.addEventListener("change", onEdit));

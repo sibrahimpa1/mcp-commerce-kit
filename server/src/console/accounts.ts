@@ -117,7 +117,7 @@ export function accountDetail(db: DB, id: string) {
 
   return {
     account: { ...pub, now: now.toISOString() },
-    partner, access, rules,
+    partner, access, rules, rate: env.rate,
     usage: { start: w.start.toISOString(), end: w.end.toISOString(), used, projected: Math.round(perMs * (w.end.getTime() - w.start.getTime())), paid },
     periods,
     trialUsed: hasFunnelEvent(db, id, "trial_started"),
@@ -137,6 +137,8 @@ export function accountDetail(db: DB, id: string) {
 
 const FUNNEL: Record<string, string> = { installed: "Connected", first_call: "First tool call", activated: "Activated", upgrade_prompt: "Saw an upgrade offer", trial_started: "Trial started", checkout_started: "Opened checkout", converted: "Subscribed", churned: "Left" };
 
+const HOOK: Record<string, string> = { stale: "out of date", unmatched: "no account", rejected: "bad signature" };
+
 function activity(db: DB, a: Account) {
   const audit = db.prepare("SELECT id, at, actor, action, detail, before IS NOT NULL AS undoable, version_after, undone_at FROM audit_log WHERE account_id = ? ORDER BY id DESC LIMIT 40").all(a.id) as { id: number; at: string; actor: string; action: string; detail: string; undoable: number; version_after: number; undone_at: string | null }[];
   const funnel = db.prepare("SELECT type, meta, created_at AS at FROM funnel_events WHERE account_id = ? ORDER BY id DESC LIMIT 20").all(a.id) as { type: string; meta: string | null; at: string }[];
@@ -144,6 +146,6 @@ function activity(db: DB, a: Account) {
   return [
     ...audit.map((e) => ({ at: e.at, by: e.actor, text: e.detail, undone: !!e.undone_at, undo: e.undoable && !e.undone_at && e.version_after === a.version ? e.id : null, delivery: null as number | null })),
     ...funnel.map((e) => ({ at: e.at, by: "customer", text: FUNNEL[e.type] ?? e.type, undone: false, undo: null, delivery: null })),
-    ...hooks.map((e) => ({ at: e.at, by: "stripe", text: `${e.type}, ${e.outcome}`, undone: false, undo: null, delivery: e.id })),
+    ...hooks.map((e) => ({ at: e.at, by: "stripe", text: `${e.type}, ${HOOK[e.outcome] ?? e.outcome}`, undone: false, undo: null, delivery: e.id })),
   ].sort((x, y) => y.at.localeCompare(x.at)).slice(0, 60);
 }

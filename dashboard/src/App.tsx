@@ -1,63 +1,89 @@
-import { useEffect, useState } from "react";
-import { BarChart3, Calculator, Handshake, Plug, Gauge, Moon, Sun } from "lucide-react";
-import Overview from "./pages/Overview";
-import Channels from "./pages/Channels";
-import Usage from "./pages/Usage";
-import Simulator from "./pages/Simulator";
-import Connect from "./pages/Connect";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Activity, Gauge, Settings as Cog, Tag, TrendingUp, Users } from "lucide-react";
+import { api, useApi, type Meta } from "./api";
+import { Failed, Field, Menu, ToastProvider, useRoute } from "./components/ui";
+import Accounts from "./pages/Accounts";
+import Requests from "./pages/Requests";
+import Metering from "./pages/Metering";
+import Pricing from "./pages/Pricing";
+import Growth from "./pages/Growth";
+import Settings, { type Theme } from "./pages/Settings";
 
-const PAGES = [
-  { id: "overview", label: "Funnel & revenue", icon: BarChart3, el: Overview, title: "Go-to-market overview", sub: "From discovery in Claude to paid plan, on one page" },
-  { id: "channels", label: "Channels & partners", icon: Handshake, el: Channels, title: "Channels & partners", sub: "Claude directory vs direct vs AI-agency partners" },
-  { id: "usage", label: "Usage & limits", icon: Gauge, el: Usage, title: "Usage, quotas and paywalls", sub: "Metered tool calls by plan, and where users hit limits" },
-  { id: "simulator", label: "Pricing simulator", icon: Calculator, el: Simulator, title: "Pricing simulator", sub: "Change price, quota or trial and see projected conversion and MRR" },
-  { id: "connect", label: "Install & partner API", icon: Plug, el: Connect, title: "Install & partner API", sub: "How users and agencies discover, connect and provision" },
+const NAV = [
+  { id: "accounts", label: "Accounts", icon: Users },
+  { id: "requests", label: "Requests", icon: Activity },
+  { id: "metering", label: "Metering", icon: Gauge },
+  { id: "pricing", label: "Pricing", icon: Tag },
+  { id: "growth", label: "Growth", icon: TrendingUp },
+  { id: "settings", label: "Settings", icon: Cog },
 ] as const;
+/** Addresses from the previous version keep working. */
+const MOVED: Record<string, string> = { overview: "growth", channels: "growth", usage: "metering", simulator: "pricing", connect: "settings" };
+
+function useTheme(): [Theme, (t: Theme) => void] {
+  const [theme, set] = useState<Theme>(() => { try { const t = localStorage.getItem("theme"); return t === "light" || t === "dark" ? t : "system"; } catch { return "system"; } });
+  useEffect(() => {
+    const dark = window.matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => { document.documentElement.dataset.theme = theme === "system" ? (dark.matches ? "dark" : "light") : theme; };
+    apply();
+    dark.addEventListener("change", apply);
+    return () => dark.removeEventListener("change", apply);
+  }, [theme]);
+  return [theme, (t) => { set(t); try { localStorage.setItem("theme", t); } catch { /* not saved */ } }];
+}
 
 export default function App() {
-  const [page, setPage] = useState(() => location.hash.slice(1) || "overview");
-  const [theme, setTheme] = useState<string | null>(() => { try { return localStorage.getItem("theme"); } catch { return null; } });
-  useEffect(() => {
-    const on = () => setPage(location.hash.slice(1) || "overview");
-    window.addEventListener("hashchange", on);
-    return () => window.removeEventListener("hashchange", on);
-  }, []);
-  useEffect(() => {
-    if (theme) document.documentElement.dataset.theme = theme; else delete document.documentElement.dataset.theme;
-  }, [theme]);
-  const isDark = theme ? theme === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
-  const current = PAGES.find((p) => p.id === page) ?? PAGES[0];
-  const El = current.el;
+  const [view, id] = useRoute();
+  const [theme, setTheme] = useTheme();
+  const [signedOut, setSignedOut] = useState(false);
+  const meta = useApi<Meta>("/api/console/meta");
+  useEffect(() => { const on = () => setSignedOut(true); window.addEventListener("signed-out", on); return () => window.removeEventListener("signed-out", on); }, []);
+  useEffect(() => { if (MOVED[view]) location.replace(`#${MOVED[view]}`); }, [view]);
+  const page = NAV.some((n) => n.id === view) ? view : view === "webhooks" ? "requests" : MOVED[view] ?? "accounts";
+  useEffect(() => { document.title = `${NAV.find((n) => n.id === page)!.label}, Wattle`; }, [page]);
+  const signOut = useCallback(async () => { await api("/api/session", {}, "DELETE").catch(() => {}); setSignedOut(true); }, []);
 
+  if (signedOut) return <SignIn onDone={() => { setSignedOut(false); void meta.reload(); }} />;
   return (
-    <div className="flex min-h-screen max-md:flex-col">
-      <aside className="w-[232px] shrink-0 border-r px-3 py-5 max-md:w-full max-md:border-r-0 max-md:border-b max-md:py-3" style={{ borderColor: "var(--line)", background: "var(--surface)" }}>
-        <div className="mb-6 flex items-center gap-2.5 px-2 max-md:mb-3">
-          <img src="/favicon.svg" alt="" className="h-8 w-8" />
-          <div><div className="text-[15px] font-semibold leading-tight">Wattle</div><div className="faint text-[11px]">MCP commerce · GTM</div></div>
-        </div>
-        <nav className="space-y-0.5 max-md:flex max-md:gap-1 max-md:space-y-0 max-md:overflow-x-auto">
-          {PAGES.map((p) => {
-            const active = p.id === current.id;
-            return (
-              <a key={p.id} href={`#${p.id}`} className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium whitespace-nowrap"
-                style={{ background: active ? "var(--brand-soft)" : undefined, color: active ? "var(--brand)" : "var(--ink-2)" }} aria-current={active ? "page" : undefined}>
-                <p.icon size={16} strokeWidth={2} /> {p.label}
-              </a>
-            );
-          })}
+    <ToastProvider>
+      <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById("main")?.focus(); }}>Skip to content</a>
+      <div className="shell">
+        <nav className="rail" aria-label="Main">
+          <a className="brand" href="#accounts" aria-label="Wattle, accounts"><img src="/favicon.svg" alt="" width={32} height={32} /></a>
+          {NAV.map((n) => <a key={n.id} href={`#${n.id}`} aria-current={n.id === page ? "page" : undefined}><n.icon size={20} strokeWidth={1.75} aria-hidden /><span>{n.label}</span></a>)}
+          {meta.data?.billing === "demo" && <Menu label="Demo"><p>Synthetic data</p><a href="https://github.com/sibrahimpa1/mcp-commerce-kit" target="_blank" rel="noreferrer">Source on GitHub</a></Menu>}
         </nav>
-        <div className="faint mt-8 px-2 text-[11px] leading-relaxed max-md:hidden">Synthetic launch data (AU → NZ → UK) plus live events from this server.</div>
-      </aside>
-      <main className="min-w-0 flex-1 px-6 py-6 max-md:px-4">
-        <header className="mb-5 flex items-start justify-between gap-4">
-          <div><h1 className="text-[22px] font-semibold tracking-tight">{current.title}</h1><p className="muted text-[13px]">{current.sub}</p></div>
-          <button aria-label="Toggle theme" className="card p-2" onClick={() => { const t = isDark ? "light" : "dark"; setTheme(t); try { localStorage.setItem("theme", t); } catch { /* storage unavailable */ } }}>
-            {isDark ? <Sun size={16} /> : <Moon size={16} />}
-          </button>
-        </header>
-        <El />
-      </main>
-    </div>
+        <main id="main" tabIndex={-1}>
+          {meta.error && !meta.data ? <Failed error={meta.error} retry={meta.reload} /> : !meta.data ? null
+            : page === "accounts" ? <Accounts id={view === "accounts" ? id : undefined} meta={meta.data} />
+            : page === "requests" ? <Requests view={view === "webhooks" ? "webhooks" : "requests"} id={id} meta={meta.data} />
+            : page === "metering" ? <Metering id={id} />
+            : page === "pricing" ? <Pricing id={id} />
+            : page === "growth" ? <Growth />
+            : <Settings meta={meta.data} theme={theme} setTheme={setTheme} signOut={signOut} />}
+        </main>
+      </div>
+    </ToastProvider>
+  );
+}
+
+function SignIn({ onDone }: { onDone: () => void }) {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setBusy(true); setError("");
+    try { await api("/api/session", { key: new FormData(e.currentTarget).get("key") }); onDone(); }
+    catch (x) { setError((x as Error).message); setBusy(false); }
+  };
+  return (
+    <main className="sign-in">
+      <form onSubmit={submit}>
+        <img src="/favicon.svg" alt="" width={40} height={40} /><h1>Wattle console</h1>
+        <Field label="Admin key"><input name="key" type="password" autoComplete="current-password" required autoFocus aria-invalid={!!error} aria-describedby="key-error" /></Field>
+        <p id="key-error" className="bad" role="alert">{error}</p>
+        <button className="btn primary wide" disabled={busy}>Sign in</button>
+      </form>
+    </main>
   );
 }

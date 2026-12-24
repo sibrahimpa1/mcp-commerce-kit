@@ -6,6 +6,8 @@ import { previewChange, step, type Env, type InvoiceDraft, type Step } from "./l
 import { PLANS, exGst, type PlanId } from "./plans.js";
 import { recordRevenue } from "./revenue.js";
 
+const shortDate = (d: Date) => d.toLocaleDateString("en-AU", { day: "numeric", month: "short", timeZone: "UTC" });
+
 /** Refused by a rule, with a message that is safe to show. */
 export class Refused extends Error {
   constructor(message: string, public status = 409) { super(message); }
@@ -153,7 +155,7 @@ export function changePlan(db: DB, id: string, version: number | undefined, plan
     const p = previewChange(a, plan, now, env.rate);
     if (p.when === "period_end") {
       writeState(db, id, { ...a, pending_plan: plan, cancel_at_period_end: 0 });
-      return `${PLANS[a.plan].name} to ${PLANS[plan].name} on ${p.effectiveAt.slice(0, 10)}`;
+      return `${PLANS[a.plan].name} to ${PLANS[plan].name} on ${shortDate(new Date(p.effectiveAt))}`;
     }
     if (a.card === "declined") throw new Refused("The card on file is declined.");
     const starting = !(a.status === "active" && a.plan !== "free");
@@ -217,7 +219,7 @@ export function advanceClock(db: DB, id: string, version: number | undefined, to
       if (steps.length > 400) throw new Refused("Too many steps for one move.");
     }
     writeState(db, id, { ...cur, test_clock: to.toISOString() });
-    return `Clock moved to ${to.toISOString().slice(0, 10)}`;
+    return `Clock moved to ${shortDate(to)}`;
   });
   return steps;
 }

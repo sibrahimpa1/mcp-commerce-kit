@@ -7,7 +7,7 @@ Wattle is a portfolio reference implementation. The demo runs on synthetic data,
 - Account: email address, optional business name, region, plan, billing status.
 - OAuth: hashed access and refresh tokens, hashed authorization codes, registered client metadata.
 - Usage: one row per tool call (tool name, outcome, timestamp) for metering and quota.
-- Request log: time, account, client, tool, outcome, duration and the plan decision. Tool arguments are reduced to their types and lengths before they are written.
+- Request log: time, account, client, tool, outcome, duration and the plan decision. Tool arguments are reduced to their types and lengths before they are written; only option fields such as `mode` or `dueInDays` and the invoice ID keep their value.
 - Webhook deliveries: the Stripe event payloads received for an account, and what was done with them.
 - Invoices you create: the invoice content you send to `create_invoice`.
 - Billing: Stripe customer and subscription IDs. Card details go to Stripe and never reach this server.

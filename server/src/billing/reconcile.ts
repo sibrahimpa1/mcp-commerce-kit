@@ -80,27 +80,28 @@ export async function reconcile(db: DB, billing: BillingProvider, month: string,
     }
   }
 
-  // The money is per account: overage starts only above the plan's allowance.
-  const impact = new Map<string, number>();
+  // Money moves only above the plan's allowance, so price the findings of an account one
+  // after another: from what the meter says to what it should say. They add up to the total.
   const accounts = new Map<string, Account>();
-  for (const f of raw) {
-    if (impact.has(f.accountId)) continue;
-    const a = getAccount(db, f.accountId)!;
-    accounts.set(a.id, a);
-    impact.set(a.id, exGst(overageCents(a.plan, ours.get(a.id) ?? 0) - overageCents(a.plan, theirs.get(a.id) ?? 0)));
-  }
-  const firstOf = new Set<string>();
+  const at = new Map(theirs);
+  const priced = raw
+    .sort((x, y) => x.day.localeCompare(y.day) || x.key.localeCompare(y.key))
+    .map((f): Finding => {
+      const a = accounts.get(f.accountId) ?? getAccount(db, f.accountId)!;
+      accounts.set(a.id, a);
+      const from = at.get(a.id) ?? 0, to = from + f.ours - f.theirs;
+      at.set(a.id, to);
+      return { ...f, impactCents: exGst(overageCents(a.plan, to)) - exGst(overageCents(a.plan, from)) };
+    });
   const ids = new Set([...ours.keys(), ...theirs.keys()]);
   const sum = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
   return {
     month, ours: sum(ours), theirs: sum(theirs), accounts: ids.size,
-    matched: [...ids].filter((id) => !impact.has(id)).length,
-    findings: raw
+    matched: [...ids].filter((id) => !accounts.has(id)).length,
+    findings: priced
       .map((f) => {
         const a = accounts.get(f.accountId)!;
-        const first = !firstOf.has(f.accountId);
-        firstOf.add(f.accountId);
-        return { ...f, impactCents: first ? impact.get(f.accountId)! : 0, email: a.email, business: a.business_name, plan: a.plan };
+        return { ...f, email: a.email, business: a.business_name, plan: a.plan };
       })
       .sort((x, y) => Math.abs(y.impactCents) - Math.abs(x.impactCents) || y.day.localeCompare(x.day)),
     waitingCustomer: batches.filter((b) => b.state === "no_customer").reduce((n, b) => n + b.calls, 0),

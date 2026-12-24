@@ -1,8 +1,8 @@
 import type { DB } from "../db.js";
-import { addMonths, callsUsed, getAccount, usageWindow, type Account } from "../accounts.js";
+import { GRACE_DAYS, addMonths, callsUsed, getAccount, usageWindow, type Account } from "../accounts.js";
 import { decide, rulesFor, type Rule } from "../billing/entitlements.js";
 import { exGst, PLANS, type Feature, type PlanId } from "../billing/plans.js";
-import { overageCents } from "../billing/lifecycle.js";
+import { RETRY_DAYS, overageCents } from "../billing/lifecycle.js";
 import type { Trace } from "../console/requests.js";
 import { mulberry32 } from "./seed.js";
 
@@ -81,15 +81,17 @@ export function seedConsole(db: DB, now = new Date()) {
 
     // --- Accounts in the middle of something.
     const direct = paid.filter((a) => !a.partner_id);
-    const overdue = [1, 1, 3, 4].map((attempt, i) => ({ a: direct[7 + i * 9], attempt })).filter((x) => x.a);
-    for (const { a, attempt } of overdue) {
-      const failed = T - [0.4, 0.8, 4.2, 5.6][overdue.findIndex((x) => x.a === a)] * DAY;
-      const start = new Date(failed);
-      db.prepare("UPDATE accounts SET status = 'past_due', card = 'declined', dunning_attempt = ?, grace_ends_at = ?, period_start = ?, period_end = ?, anchor_day = ? WHERE id = ?").run(
-        attempt, iso(failed + 7 * DAY), start.toISOString(), addMonths(start, 1).toISOString(), start.getUTCDate(), a.id);
-      db.prepare("INSERT INTO billing_invoices (account_id, kind, status, lines, total_cents, created_at) VALUES (?, 'renewal', 'open', ?, ?, ?)").run(a.id, JSON.stringify([{ label: `${PLANS[a.plan].name}, monthly`, cents: PLANS[a.plan].monthlyCents }]), PLANS[a.plan].monthlyCents, start.toISOString());
+    // Overdue: accounts whose own renewal fell in the last week, so the invoice history stays monthly.
+    const renewedOn = (a: Account) => Date.parse(getAccount(db, a.id)!.period_start);
+    const due = direct.filter((a) => renewedOn(a) > Date.parse(a.since) && T - renewedOn(a) < 6.5 * DAY).sort((x, y) => renewedOn(x) - renewedOn(y));
+    const overdue = due.filter((_, i) => i % Math.max(1, Math.floor(due.length / 4)) === 0).slice(0, 4);
+    for (const a of overdue) {
+      const failed = renewedOn(a);
+      db.prepare("UPDATE accounts SET status = 'past_due', card = 'declined', dunning_attempt = ?, grace_ends_at = ? WHERE id = ?").run(
+        1 + RETRY_DAYS.filter((d) => T - failed >= d * DAY).length, iso(failed + GRACE_DAYS * DAY), a.id);
+      db.prepare("UPDATE billing_invoices SET status = 'open' WHERE id = (SELECT MAX(id) FROM billing_invoices WHERE account_id = ?)").run(a.id);
     }
-    const rest = direct.filter((a) => !overdue.some((o) => o.a === a));
+    const rest = direct.filter((a) => !overdue.includes(a));
     for (const a of [rest[3], rest[21]].filter(Boolean)) db.prepare("UPDATE accounts SET cancel_at_period_end = 1 WHERE id = ?").run(a.id);
     const shrinking = rest.find((a) => a.plan === "business");
     if (shrinking) db.prepare("UPDATE accounts SET pending_plan = 'pro' WHERE id = ?").run(shrinking.id);
@@ -111,7 +113,7 @@ export function seedConsole(db: DB, now = new Date()) {
     grantRule(freeActive[7], { kind: "calls", amount: 100, reason: "Import went wrong, support case 4417" }, 2, 28);
     grantRule(freeActive[3], { kind: "feature", feature: "bas_estimate", reason: "Bookkeeper beta" }, 12, 18);
     grantRule(rest[1], { kind: "feature", feature: "abn_bulk", reason: "Trying bulk checks before upgrading" }, 5, 9);
-    grantRule(overdue[0]?.a, { kind: "calls", amount: 250, reason: "Goodwill after the March outage" }, 20, 40);
+    grantRule(overdue[0], { kind: "calls", amount: 250, reason: "Goodwill after an outage" }, 20, 40);
     grantRule(rest[9], { kind: "plan", plan: "business", reason: "Case study partner" }, 40, 50);
     grantRule(rest[14], { kind: "block", feature: "abn_bulk", reason: "Asked us to switch bulk checks off" }, 8, null);
 
@@ -124,7 +126,7 @@ export function seedConsole(db: DB, now = new Date()) {
     for (const c of clients) db.prepare("INSERT OR IGNORE INTO oauth_clients (client_id, client_name, redirect_uris, registration, created_at, fetched_at) VALUES (?, ?, ?, ?, ?, ?)").run(...c, iso(T - 150 * DAY), iso(T));
     const insGrant = db.prepare("INSERT INTO oauth_grants (id, account_id, client_id, scope, created_at, last_used_at, revoked_at, revoke_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
     const insToken = db.prepare("INSERT INTO tokens (token_hash, kind, client_id, account_id, scope, resource, expires_at, revoked, grant_id) VALUES (?, 'refresh', ?, ?, ?, 'demo', ?, ?, ?)");
-    const cast = [...overdue.map((o) => o.a), ...rest.slice(0, 46), ...freeActive.slice(0, 45)];
+    const cast = [...overdue, ...rest.slice(0, 46), ...freeActive.slice(0, 45)];
     const sessions: { a: Account; id: string; client: string }[] = [];
     cast.forEach((a, i) => {
       for (let k = 0; k < (i % 4 === 0 ? 2 : 1); k++) {
@@ -156,9 +158,9 @@ export function seedConsole(db: DB, now = new Date()) {
     const weight = TOOLS.reduce((s, t) => s + t[2], 0);
     for (const t of times) {
       const roll = rand();
-      if (roll < 0.03) { insReq.run(iso(t), null, null, null, "unauthenticated", null, "denied", 401, 0.6 + rand(), null, null); continue; }
+      if (roll < 0.03) { insReq.run(iso(t), null, null, null, "unauthenticated", null, "denied", 401, Math.round(6 + rand() * 10) / 10, null, null); continue; }
       const s = pick(sessions);
-      if (roll < 0.17) { insReq.run(iso(t), s.a.id, s.client, s.id, "tools/list", null, "ok", 200, 2 + rand() * 4, null, null); continue; }
+      if (roll < 0.17) { insReq.run(iso(t), s.a.id, s.client, s.id, "tools/list", null, "ok", 200, Math.round(20 + rand() * 40) / 10, null, null); continue; }
       let w = rand() * weight;
       const [tool, feature] = TOOLS.find((x) => (w -= x[2]) < 0) ?? TOOLS[0];
       const f = factsOf(s.a.id);
@@ -168,7 +170,7 @@ export function seedConsole(db: DB, now = new Date()) {
       const { plan, status, period_start, period_end, trial_ends_at, grace_ends_at, anchor_day } = f.acct;
       const trace: Trace = { feature, used, trialUsed: f.trialUsed, at: iso(t), decision: d, account: { plan, status, period_start, period_end, trial_ends_at, grace_ends_at, anchor_day, test_clock: null }, rules: f.rules };
       const err = d.allowed && rand() < 0.02;
-      insReq.run(iso(t), s.a.id, s.client, s.id, "tools/call", tool, err ? "error" : d.allowed ? "ok" : d.reason === "quota" ? "quota" : "gated", 200, 3 + rand() * (tool === "check_abns_bulk" ? 40 : 14), JSON.stringify(ARGS[tool]), JSON.stringify(trace));
+      insReq.run(iso(t), s.a.id, s.client, s.id, "tools/call", tool, err ? "error" : d.allowed ? "ok" : d.reason === "quota" ? "quota" : "gated", 200, Math.round(30 + rand() * (tool === "check_abns_bulk" ? 400 : 140)) / 10, JSON.stringify(ARGS[tool]), JSON.stringify(trace));
     }
 
     // --- Webhook deliveries.
@@ -196,7 +198,7 @@ export function seedConsole(db: DB, now = new Date()) {
       items.push({ t, go: () => { id = hook(a, "invoice.paid", t, "applied"); } });
       if (rand() < 0.2) items.push({ t: t + 61_000, go: () => { hook(a, "invoice.paid", t + 61_000, "duplicate", { id, sentAt: t - 1500 }); } });
     }
-    for (const { a } of overdue) {
+    for (const a of overdue) {
       const t = Date.parse(getAccount(db, a.id)!.period_start) + 3000;
       items.push({ t, go: () => { hook(a, "invoice.payment_failed", t, "applied"); } });
       items.push({ t: t + 2000, go: () => { hook(a, "customer.subscription.updated", t + 2000, "stale", { detail: "older than the last change applied", sentAt: t - 90_000 }); } });

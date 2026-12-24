@@ -278,6 +278,19 @@ describe("meter reconciliation", () => {
     expect(row(id).balance_cents).toBeGreaterThan(0);
     expect(await mine(id)).toEqual([]);
   });
+  it("prices several findings on one account so that they add up", async () => {
+    await flushUsage(s.db, s.billing);
+    const id = await paying("mixed@x.example", 1200);
+    demo().fault = "lost";
+    await flushUsage(s.db, s.billing);
+    s.db.prepare("INSERT INTO demo_meter_events (identifier, account_id, calls, used_at, received_at) VALUES ('mixed-extra', ?, 1100, ?, ?)").run(id, new Date().toISOString(), new Date().toISOString());
+    const found = await mine(id);
+    const only = async (keep: string) => { await api("/metering/fix", { month, keys: found.filter((f) => f.key !== keep).map((f) => f.key) }); return mine(id); };
+    expect(found).toHaveLength(2);
+    // Meter 1,100 against 1,200 of ours: 100 calls above the allowance are unbilled, ex GST.
+    expect(found.reduce((n, f) => n + f.impactCents, 0)).toBe(Math.round((100 * 2 * 10) / 11));
+    expect(await only("mixed-extra")).toMatchObject([{ key: "mixed-extra", cause: "extra" }]);
+  });
   it("compares totals with Stripe when a key is set", async () => {
     const stub = { mode: "stripe", meterTotal: async () => 3 } as unknown as StripeBilling;
     const db = openDb(":memory:");
@@ -331,10 +344,26 @@ describe("demo data", () => {
       const d = accountDetail(db, r.id)!;
       expect(Date.parse(d.usage.end)).toBeGreaterThan(Date.parse(d.usage.start));
       expect(d.past.every((x, i) => i === 0 || x.from === d.past[i - 1].to)).toBe(true);
+      if (r.reason !== "past_due") continue;
+      const bills = d.invoices as unknown as { status: string; created_at: string }[];
+      expect(bills[0].status).toBe("open");
+      const gaps = bills.slice(1).map((b, i) => Date.parse(bills[i].created_at) - Date.parse(b.created_at));
+      expect(gaps.length).toBeGreaterThan(0);
+      for (const g of gaps) { expect(g).toBeGreaterThanOrEqual(28 * DAY); expect(g).toBeLessThanOrEqual(31 * DAY); }
     }
     const rec = await reconcile(db, new DemoBilling("http://localhost", "x".repeat(32), db), new Date().toISOString().slice(0, 7));
     expect(rec.ours).toBeGreaterThan(0);
     expect(seedIfEmpty(db)).toBeNull();
+  });
+  it("has overdue accounts on any date, and tells a reseller client's own rate", () => {
+    for (const at of ["2027-01-01T00:01:00Z", "2027-03-01T10:00:00Z", "2027-07-31T23:59:00Z"]) {
+      const db = openDb(":memory:"), now = new Date(at);
+      seedIfEmpty(db, now);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM accounts WHERE status = 'past_due' AND grace_ends_at > ?").get(now.toISOString()), at).toEqual({ n: 4 });
+      const client = db.prepare("SELECT a.id FROM accounts a JOIN partners p ON p.id = a.partner_id WHERE p.model = 'reseller' LIMIT 1").get() as { id: string };
+      const direct = db.prepare("SELECT id FROM accounts WHERE partner_id IS NULL LIMIT 1").get() as { id: string };
+      expect([accountDetail(db, client.id)!.rate, accountDetail(db, direct.id)!.rate]).toEqual([0.7, 1]);
+    }
   });
   it("disagrees with the meter in the same few places whatever the date", async () => {
     for (const at of ["2027-01-01T00:01:00Z", "2027-02-28T10:00:00Z", "2027-07-31T23:59:00Z"]) {
