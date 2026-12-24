@@ -336,6 +336,15 @@ describe("demo data", () => {
     expect(rec.ours).toBeGreaterThan(0);
     expect(seedIfEmpty(db)).toBeNull();
   });
+  it("disagrees with the meter in the same few places whatever the date", async () => {
+    for (const at of ["2027-01-01T00:01:00Z", "2027-02-28T10:00:00Z", "2027-07-31T23:59:00Z"]) {
+      const db = openDb(":memory:"), now = new Date(at);
+      seedIfEmpty(db, now);
+      const rec = await reconcile(db, new DemoBilling("http://localhost", "x".repeat(32), db), at.slice(0, 7), now);
+      expect(rec.findings.length, at).toBeGreaterThan(0);
+      expect(rec.findings.length, at).toBeLessThanOrEqual(6);
+    }
+  });
   it("finds accounts by name with wildcards taken literally", () => {
     expect(listAccounts(s.db, { filter: "all", search: "%", offset: 0 }).rows).toEqual([]);
   });

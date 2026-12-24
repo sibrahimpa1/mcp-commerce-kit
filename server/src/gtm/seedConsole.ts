@@ -219,8 +219,8 @@ export function seedConsole(db: DB, now = new Date()) {
     (["missing", "held", "doubled", "pending", "old_double", "missing"] as const).forEach((what, i) => { const r = pool[Math.floor(((i + 0.5) * pool.length) / 6)]; if (r) chosen.set(r, what); });
     for (const r of rows) {
       const id = `mtr_${hex(32)}`;
-      const used = Math.min(Date.parse(`${r.day}T21:00:00Z`), T - 120_000);
-      const sent = Math.min(used + 60_000, T - 60_000);
+      const used = Math.max(Date.parse(`${r.day}T00:00:00Z`), Math.min(Date.parse(`${r.day}T21:00:00Z`), T - 120_000));
+      const sent = Math.min(used + 60_000, T);
       const what = chosen.get(r);
       const state = what === "held" ? "held" : what === "pending" ? "pending" : "sent";
       batch.run(id, r.account_id, r.day, iso(used), r.calls, state, state === "sent" ? 1 : 6, state === "sent" ? null : "timed out waiting for the meter", iso(what === "pending" ? T + 3_600_000 : sent), iso(what === "pending" ? T - 3_600_000 : sent), iso(sent), state === "sent" ? iso(sent) : null);

@@ -105,6 +105,13 @@ describe("rules", () => {
   });
 });
 
+it("stops a trial at its allowance, because nobody has agreed to pay for more", () => {
+  const trial = acct({ status: "trialing", trial_ends_at: "2026-02-20T00:00:00.000Z", period_end: null });
+  const now = new Date("2026-02-10T00:00:00Z"), { included } = resolveAccess(trial, [], now);
+  expect(decide(trial, "gst_calculator", included - 1, true, now)).toMatchObject({ allowed: true, billable: false });
+  expect(decide(trial, "gst_calculator", included, true, now)).toMatchObject({ allowed: false, reason: "quota" });
+});
+
 describe("forecast", () => {
   it("cuts access where a grant ends and where grace runs out", () => {
     const now = new Date("2026-02-20T00:00:00Z");
