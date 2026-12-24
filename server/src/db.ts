@@ -259,6 +259,98 @@ const MIGRATIONS: string[] = [
   ALTER TABLE usage_events ADD COLUMN batch_id TEXT;
   CREATE INDEX usage_unbatched ON usage_events(account_id) WHERE billable = 1 AND reported = 0;
   `,
+  // 2: entitlement rules, lifecycle engine, audit with undo, request log, meter reconciliation.
+  `
+  ALTER TABLE accounts ADD COLUMN version INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE accounts ADD COLUMN anchor_day INTEGER;
+  ALTER TABLE accounts ADD COLUMN cancel_at_period_end INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE accounts ADD COLUMN pending_plan TEXT;
+  ALTER TABLE accounts ADD COLUMN card TEXT NOT NULL DEFAULT 'ok' CHECK (card IN ('ok','declined'));
+  ALTER TABLE accounts ADD COLUMN dunning_attempt INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE accounts ADD COLUMN balance_cents INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE accounts ADD COLUMN test_clock TEXT;
+  ALTER TABLE accounts ADD COLUMN clock_snapshot TEXT;
+  CREATE INDEX accounts_status ON accounts(status, period_end);
+  CREATE INDEX funnel_account ON funnel_events(account_id, type);
+
+  CREATE TABLE entitlement_rules (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts(id),
+    -- feature: allow one feature | block: deny one feature | calls: one-off call credit | plan: raise to a plan
+    kind TEXT NOT NULL CHECK (kind IN ('feature','block','calls','plan')),
+    feature TEXT,
+    plan TEXT,
+    amount INTEGER,
+    reason TEXT NOT NULL,
+    starts_at TEXT NOT NULL,
+    ends_at TEXT,
+    revoked_at TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX rules_account ON entitlement_rules(account_id);
+
+  CREATE TABLE billing_invoices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id TEXT NOT NULL REFERENCES accounts(id),
+    kind TEXT NOT NULL CHECK (kind IN ('start','renewal','change')),
+    status TEXT NOT NULL CHECK (status IN ('paid','open','void')),
+    lines TEXT NOT NULL,
+    total_cents INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX billing_invoices_account ON billing_invoices(account_id);
+
+  CREATE TABLE audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    account_id TEXT NOT NULL REFERENCES accounts(id),
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    before TEXT,
+    version_after INTEGER NOT NULL,
+    undone_at TEXT
+  );
+  CREATE INDEX audit_account ON audit_log(account_id);
+
+  ALTER TABLE usage_events ADD COLUMN rule_id TEXT;
+  CREATE INDEX usage_rule ON usage_events(rule_id) WHERE rule_id IS NOT NULL;
+  -- Closed days: usage_events older than 90 days are folded into this.
+  CREATE TABLE usage_daily (
+    account_id TEXT NOT NULL REFERENCES accounts(id),
+    day TEXT NOT NULL,
+    calls INTEGER NOT NULL,
+    PRIMARY KEY (account_id, day)
+  ) WITHOUT ROWID;
+
+  CREATE TABLE request_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    account_id TEXT,
+    client_id TEXT,
+    grant_id TEXT,
+    method TEXT NOT NULL,
+    tool TEXT,
+    -- ok | gated | quota | error | denied (no or bad token)
+    outcome TEXT NOT NULL,
+    status INTEGER NOT NULL,
+    duration_ms REAL NOT NULL,
+    args TEXT,
+    trace TEXT
+  );
+  CREATE INDEX request_account ON request_log(account_id, id);
+
+  -- Demo mode only: stands in for what Stripe's meter has recorded.
+  CREATE TABLE demo_meter_events (
+    identifier TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    calls INTEGER NOT NULL,
+    used_at TEXT NOT NULL,
+    received_at TEXT NOT NULL,
+    cancelled_at TEXT
+  );
+  CREATE INDEX demo_meter_time ON demo_meter_events(used_at);
+  `,
 ];
 
 export function openDb(path: string): DB {

@@ -20,6 +20,8 @@ import { billingRouter } from "./billing/routes.js";
 import { createBilling, type BillingProvider } from "./billing/stripe.js";
 import { partnerRouter } from "./partners/partners.js";
 import { gtmRouter } from "./gtm/routes.js";
+import { requestLog } from "./console/requests.js";
+import { consoleRouter } from "./console/routes.js";
 
 export interface App {
   app: Express;
@@ -57,6 +59,7 @@ export function createApp(cfg: Config, db: DB): App {
   app.use(authServerRouter(cfg, db));
   app.use(billingRouter(cfg, db, billing)); // before any JSON parser: the webhook needs the raw body
   app.use(partnerRouter(cfg, db));
+  app.use(consoleRouter(cfg, db, billing));
   app.use(gtmRouter(cfg, db, billing));
 
   // --- The MCP endpoint (Streamable HTTP), stateless, one server per request.
@@ -72,6 +75,8 @@ export function createApp(cfg: Config, db: DB): App {
   app.all(
     "/mcp",
     cors({ origin: true, exposedHeaders: ["WWW-Authenticate", "Mcp-Session-Id", "Mcp-Protocol-Version"] }),
+    rateLimit(600),
+    requestLog(db),
     bearer,
     rateLimit(300, (req) => String((req as { auth?: { extra?: { accountId?: string } } }).auth?.extra?.accountId)),
     express.json({ limit: "1mb" }),

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { nowIso, type DB } from "./db.js";
+import type { Access } from "./billing/entitlements.js";
 import { PLANS, TRIAL_DAYS, TRIAL_PLAN, type PlanId } from "./billing/plans.js";
 
 export interface Account {
@@ -21,6 +22,18 @@ export interface Account {
   stripe_event_at?: number | null;
   ended_subscription_id?: string | null;
   grace_ends_at?: string | null;
+  /** Bumped by every change, so a console edit can't overwrite one that arrived meanwhile. */
+  version?: number;
+  anchor_day?: number | null;
+  cancel_at_period_end?: number;
+  pending_plan?: PlanId | null;
+  card?: "ok" | "declined";
+  dunning_attempt?: number;
+  /** Credit owed to the customer, taken off the next invoice. */
+  balance_cents?: number;
+  /** Frozen "now" for this account (demo billing only). */
+  test_clock?: string | null;
+  clock_snapshot?: string | null;
   synthetic: number;
   created_at: string;
 }
@@ -74,12 +87,54 @@ export function hasFunnelEvent(db: DB, accountId: string, type: FunnelEvent): bo
   return !!db.prepare("SELECT 1 FROM funnel_events WHERE account_id = ? AND type = ?").get(accountId, type);
 }
 
+/** The account's own "now": its test clock when one is set. */
+export const accountNow = (acct: Pick<Account, "test_clock">) => (acct.test_clock ? new Date(acct.test_clock) : new Date());
+
+/** Same day next month, clamped to the month's length: 31 Jan, 28 Feb, 31 Mar. */
+export function addMonths(from: Date, months: number, anchorDay = from.getUTCDate()): Date {
+  const d = new Date(from);
+  d.setUTCDate(1);
+  d.setUTCMonth(d.getUTCMonth() + months);
+  const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+  d.setUTCDate(Math.min(anchorDay, last));
+  return d;
+}
+
+/**
+ * The window the call allowance applies to: the billing period on a paid plan,
+ * the calendar month (UTC) otherwise. If the renewal notice is late the window
+ * still rolls over on time.
+ */
+export function usageWindow(acct: Account, now = accountNow(acct)): { start: Date; end: Date } {
+  if ((acct.status === "active" || acct.status === "past_due") && acct.plan !== "free") {
+    const anchor = acct.anchor_day ?? new Date(acct.period_start).getUTCDate();
+    let start = new Date(acct.period_start);
+    let end = acct.period_end ? new Date(acct.period_end) : addMonths(start, 1, anchor);
+    for (let i = 0; end <= now && i < 1200; i++) { start = end; end = addMonths(start, 1, anchor); }
+    return { start, end };
+  }
+  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  return { start, end: addMonths(start, 1) };
+}
+
+/** Calls served in a window. Calls paid for by a credit don't use up the allowance. */
+export function callsBetween(db: DB, accountId: string, start: Date, end: Date): number {
+  const a = start.toISOString(), b = end.toISOString();
+  const { n } = db
+    .prepare(
+      `SELECT (SELECT COUNT(*) FROM usage_events WHERE account_id = ?1 AND outcome = 'ok' AND rule_id IS NULL AND created_at >= ?2 AND created_at < ?3)
+            + (SELECT COALESCE(SUM(calls), 0) FROM usage_daily WHERE account_id = ?1 AND day >= substr(?2, 1, 10) AND day < substr(?3, 1, 10)) AS n`,
+    )
+    .get(accountId, a, b) as { n: number };
+  return n;
+}
+
 /**
  * The plan whose entitlements apply right now. A trial grants Pro until it
  * ends; a failed payment keeps the paid plan during a 7-day grace period so a
  * card problem never breaks the user's conversation mid-task.
  */
-export function effectivePlan(acct: Account, now = new Date()): PlanId {
+export function effectivePlan(acct: Account, now = accountNow(acct)): PlanId {
   if (acct.status === "trialing") {
     return acct.trial_ends_at && new Date(acct.trial_ends_at) > now ? TRIAL_PLAN : "free";
   }
@@ -95,22 +150,22 @@ export function monthKey(d = new Date()) {
   return d.toISOString().slice(0, 7);
 }
 
-export function callsThisMonth(db: DB, accountId: string, now = new Date()): number {
-  const row = db
-    .prepare("SELECT COUNT(*) AS n FROM usage_events WHERE account_id = ? AND outcome = 'ok' AND substr(created_at,1,7) = ?")
-    .get(accountId, monthKey(now)) as { n: number };
-  return row.n;
+/** Calls used of the current allowance. */
+export function callsUsed(db: DB, acct: Account, now = accountNow(acct)): number {
+  const { start, end } = usageWindow(acct, now);
+  return callsBetween(db, acct.id, start, end);
 }
 
 export function startTrial(db: DB, accountId: string): Account {
-  const ends = new Date();
+  const now = accountNow(getAccount(db, accountId)!);
+  const ends = new Date(now);
   ends.setUTCDate(ends.getUTCDate() + TRIAL_DAYS);
-  db.prepare("UPDATE accounts SET status = 'trialing', plan = ?, trial_ends_at = ? WHERE id = ?").run(
+  db.prepare("UPDATE accounts SET status = 'trialing', plan = ?, trial_ends_at = ?, version = version + 1 WHERE id = ?").run(
     TRIAL_PLAN,
     ends.toISOString(),
     accountId,
   );
-  trackFunnel(db, accountId, "trial_started", { plan: TRIAL_PLAN, days: TRIAL_DAYS });
+  trackFunnel(db, accountId, "trial_started", { plan: TRIAL_PLAN, days: TRIAL_DAYS }, now.toISOString());
   return getAccount(db, accountId)!;
 }
 
@@ -127,24 +182,31 @@ export function setPlan(
        stripe_subscription_id = COALESCE(?, stripe_subscription_id),
        grace_ends_at = CASE WHEN ? != 'past_due' THEN NULL WHEN status = 'past_due' THEN grace_ends_at ELSE ? END,
        period_start = COALESCE(?, CASE WHEN ? = 'active' AND status NOT IN ('active','past_due') THEN ? ELSE period_start END),
+       version = version + 1,
+       dunning_attempt = CASE WHEN ? = 'past_due' THEN MAX(1, dunning_attempt) ELSE 0 END,
+       cancel_at_period_end = CASE WHEN ? = 'active' THEN cancel_at_period_end ELSE 0 END,
+       pending_plan = CASE WHEN ? = 'active' AND plan = ? THEN pending_plan END,
+       anchor_day = CASE WHEN ? = 'active' AND status NOT IN ('active','past_due') THEN CAST(strftime('%d', COALESCE(?, 'now')) AS INTEGER) ELSE anchor_day END,
        period_end = COALESCE(?, CASE WHEN ? IN ('active','past_due') AND status IN ('active','past_due') THEN period_end END)
      WHERE id = ?`,
   ).run(
     plan, status, stripe?.customerId ?? null, stripe?.subscriptionId ?? null,
     status, new Date(Date.now() + GRACE_DAYS * 86_400_000).toISOString(),
-    stripe?.periodStart ?? null, status, nowIso(), stripe?.periodEnd ?? null, status, accountId,
+    stripe?.periodStart ?? null, status, nowIso(),
+    status, status, status, plan, status, stripe?.periodStart ?? null, stripe?.periodEnd ?? null, status, accountId,
   );
 }
 
-export function planSummary(acct: Account, used: number) {
-  const plan = PLANS[effectivePlan(acct)];
+export function planSummary(acct: Account, access: Access, used: number) {
   return {
-    plan: plan.id,
-    planName: plan.name,
+    plan: access.plan,
+    planName: PLANS[access.plan].name,
     status: acct.status,
     trialEndsAt: acct.status === "trialing" ? acct.trial_ends_at : null,
     callsUsed: used,
-    callsIncluded: plan.includedCalls,
-    hardCap: plan.hardCap,
+    callsIncluded: access.included,
+    hardCap: access.hardCap,
+    credits: access.credits.reduce((n, c) => n + c.left, 0),
+    resetsAt: usageWindow(acct).end.toISOString(),
   };
 }

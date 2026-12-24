@@ -99,6 +99,7 @@ describe("metering outbox", () => {
   const billing: BillingProvider = {
     mode: "stripe-test",
     createCheckout: async () => ({ url: "" }),
+    meterTotal: async () => 0,
     reportUsage: async (_a, calls, id) => {
       if (mode === "down") throw new Error("503");
       if (!sent.some((x) => x.id === id)) sent.push({ id, calls }); // Stripe de-duplicates by identifier

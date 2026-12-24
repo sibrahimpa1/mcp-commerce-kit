@@ -1,6 +1,8 @@
-import { Router, json, type NextFunction, type Request, type Response } from "express";
+import { Router, json } from "express";
 import { z } from "zod";
-import { rateLimit, safeEqual, sameOriginOnly } from "../http.js";
+import { requireOperator } from "../console/auth.js";
+import { csvRow } from "../http.js";
+import { CURRENT_BOOK, replay } from "./replay.js";
 import type { Config } from "../config.js";
 import type { DB } from "../db.js";
 import type { BillingProvider } from "../billing/stripe.js";
@@ -63,14 +65,19 @@ const LeversSchema = z.object({
   installGrowth: z.number().min(-0.2).max(0.5),
 });
 
+const ReplaySchema = z.object({
+  proPrice: z.number().min(1).max(1000), businessPrice: z.number().min(1).max(5000),
+  proIncluded: z.number().int().min(0).max(100_000), businessIncluded: z.number().int().min(0).max(1_000_000),
+  proOverage: z.number().min(0).max(100), businessOverage: z.number().min(0).max(100),
+  freeQuota: z.number().int().min(1).max(10_000),
+  elasticity: z.number().min(0).max(5),
+  policy: z.enum(["all", "cap", "keep"]),
+  capPct: z.number().min(0).max(200),
+});
+
 export function gtmRouter(cfg: Config, db: DB, billing: BillingProvider): Router {
   const r = Router();
-  const admin = (req: Request, res: Response, next: NextFunction) => {
-    if (!cfg.adminKey || safeEqual(req.header("x-admin-key"), cfg.adminKey)) return next();
-    res.status(401).json({ error: "admin key required" });
-  };
-  r.use("/api", rateLimit(600), sameOriginOnly);
-  r.use("/api/gtm", admin, json({ limit: "32kb" }));
+  r.use("/api/gtm", requireOperator(cfg), json({ limit: "32kb" }));
 
   r.get("/api/plans", (_req, res) => res.json({ plans: Object.values(PLANS), trialDays: TRIAL_DAYS, partner: PARTNER_DEFAULTS, currency: "AUD", pricesIncludeGst: true }));
   r.get("/api/gtm/overview", (_req, res) => res.json({ ...m.overview(db), billingMode: billing.mode, mcpUrl: cfg.mcpUrl }));
@@ -93,6 +100,22 @@ export function gtmRouter(cfg: Config, db: DB, billing: BillingProvider): Router
     if (!parsed.success) { res.status(400).json({ error: z.prettifyError(parsed.error) }); return; }
     const baseline = calibratedBaseline(db);
     res.json({ baseline: project(calibratedLevers(db), baseline), scenario: project(parsed.data, baseline) });
+  });
+
+  const recentMonths = () => (db.prepare("SELECT DISTINCT month FROM revenue_months WHERE mrr_cents > 0 AND month < ? ORDER BY month DESC LIMIT 3").all(m.currentMonth()) as { month: string }[]).map((x) => x.month).reverse();
+  r.get("/api/gtm/price-book", (_req, res) => res.json(CURRENT_BOOK));
+  r.post("/api/gtm/replay", (req, res) => {
+    const parsed = ReplaySchema.safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: z.prettifyError(parsed.error) }); return; }
+    const months = recentMonths();
+    if (!months.length) { res.status(409).json({ error: "No full month of paid usage yet." }); return; }
+    const out = replay(db, parsed.data, months);
+    if (req.query.format === "csv") {
+      const lines = out.rows.map((x) => csvRow([x.id, x.business, x.email, x.plan, x.calls, x.nowCents / 100, x.newCents / 100, (x.changePct * 100).toFixed(1), x.atRiskCents / 100, x.cheaperOn]));
+      res.type("text/csv").attachment(`price-change-${out.month}.csv`).send([csvRow(["account", "business", "email", "plan", "calls", "bill now", "bill new", "change %", "at risk", "cheaper on"]), ...lines].join("\r\n"));
+      return;
+    }
+    res.json({ ...out, rows: out.rows.slice(0, 200), total: out.rows.length });
   });
 
   // Demo helper: mint a partner API key to try the partner provisioning API.

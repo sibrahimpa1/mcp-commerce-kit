@@ -77,3 +77,14 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, next) => {
   if (/^\/(oauth\/authorize|billing\/(?!webhook))/.test(req.path)) res.status(status).send(page("Something went wrong", "<h1>Something went wrong</h1><p>Go back and try again.</p>"));
   else res.status(status).json({ error: text });
 };
+
+/** One CSV line. Cells that a spreadsheet would run as a formula are prefixed with a quote. */
+export function csvRow(cells: unknown[]): string {
+  return cells
+    .map((c) => {
+      let s = String(c ?? "");
+      if (typeof c !== "number" && /^[=+\-@\t\r]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s)) s = `'${s}`;
+      return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    })
+    .join(",");
+}

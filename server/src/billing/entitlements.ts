@@ -1,26 +1,125 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import { PLANS, TRIAL_DAYS, cheapestPlanWith, type Feature, type PlanId } from "./plans.js";
-import { callsThisMonth, effectivePlan, hasFunnelEvent, trackFunnel, type Account } from "../accounts.js";
-import { nowIso, type DB } from "../db.js";
+import { accountNow, callsUsed, effectivePlan, getAccount, hasFunnelEvent, trackFunnel, type Account } from "../accounts.js";
+import type { DB } from "../db.js";
+import { traceDecision } from "../console/requests.js";
 import { fmtAud } from "../domain/gst.js";
 
-export type Decision =
-  | { allowed: true; plan: PlanId; used: number; overage: boolean }
-  | { allowed: false; plan: PlanId; used: number; reason: "feature" | "quota"; requiredPlan: PlanId; trialAvailable: boolean };
+/** An exception to the price book for one account. */
+export interface Rule {
+  id: string;
+  account_id: string;
+  kind: "feature" | "block" | "calls" | "plan";
+  feature: Feature | null;
+  plan: PlanId | null;
+  /** Calls granted, for kind "calls". */
+  amount: number | null;
+  reason: string;
+  starts_at: string;
+  ends_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+  /** Calls already taken from a "calls" rule. */
+  used?: number;
+}
 
-/** Pure entitlement decision: no I/O, so it is trivially unit-testable. */
-export function decide(acct: Account, feature: Feature, used: number, trialUsed: boolean, now = new Date()): Decision {
-  const planId = effectivePlan(acct, now);
-  const plan = PLANS[planId];
-  const trialAvailable = !trialUsed && planId === "free";
-  if (!plan.features.includes(feature)) {
-    return { allowed: false, plan: planId, used, reason: "feature", requiredPlan: cheapestPlanWith(feature).id, trialAvailable };
+export type Basis = "free" | "trial" | "paid" | "grace" | "comp";
+export type FeatureSource = { from: "plan"; plan: PlanId } | { from: "grant" | "block"; ruleId: string; reason: string; until: string | null } | { from: "none"; needs: PlanId };
+
+export interface Access {
+  plan: PlanId;
+  /** Why this plan applies. */
+  basis: Basis;
+  /** The plan the customer pays for (or is in grace on); what Stripe's price tiers are based on. */
+  billedPlan: PlanId;
+  included: number;
+  /** Included calls of the billed plan. Between the two numbers, a comp plan pays. */
+  billedIncluded: number;
+  hardCap: boolean;
+  credits: { ruleId: string; left: number; until: string | null }[];
+  features: Record<Feature, { allowed: boolean; source: FeatureSource }>;
+}
+
+const RANK: Record<PlanId, number> = { free: 0, pro: 1, business: 2 };
+export const FEATURES = PLANS.business.features;
+const live = (r: Rule, t: number) => !r.revoked_at && Date.parse(r.starts_at) <= t && (!r.ends_at || Date.parse(r.ends_at) > t);
+
+/**
+ * What an account may do at one moment. Pure: account + rules + time in,
+ * access out. Precedence: block, then grant, then plan. Every feature carries
+ * where its answer came from, so support never has to guess.
+ */
+export function resolveAccess(acct: Account, rules: Rule[] = [], now = accountNow(acct)): Access {
+  const t = now.getTime();
+  const active = rules.filter((r) => live(r, t));
+  const own = effectivePlan(acct, now);
+  let basis: Basis = own === "free" ? "free" : acct.status === "trialing" ? "trial" : acct.status === "past_due" ? "grace" : "paid";
+  const billedPlan: PlanId = basis === "paid" || basis === "grace" ? own : "free";
+  let plan = own;
+  for (const r of active) if (r.kind === "plan" && r.plan && RANK[r.plan] > RANK[plan]) { plan = r.plan; basis = "comp"; }
+
+  const features = Object.fromEntries(
+    FEATURES.map((f) => {
+      const rule = active.find((r) => r.kind === "block" && r.feature === f);
+      if (rule) return [f, { allowed: false, source: { from: "block", ruleId: rule.id, reason: rule.reason, until: rule.ends_at } }];
+      if (PLANS[plan].features.includes(f)) return [f, { allowed: true, source: { from: "plan", plan } }];
+      const grant = active.find((r) => r.kind === "feature" && r.feature === f);
+      if (grant) return [f, { allowed: true, source: { from: "grant", ruleId: grant.id, reason: grant.reason, until: grant.ends_at } }];
+      return [f, { allowed: false, source: { from: "none", needs: cheapestPlanWith(f).id } }];
+    }),
+  ) as Access["features"];
+
+  return {
+    plan, basis, billedPlan, features,
+    included: PLANS[plan].includedCalls,
+    billedIncluded: PLANS[billedPlan].includedCalls,
+    // Only someone who is being billed can run into overage.
+    hardCap: PLANS[plan].hardCap || billedPlan === "free",
+    // Soonest to expire is spent first.
+    credits: active
+      .filter((r) => r.kind === "calls" && (r.amount ?? 0) > (r.used ?? 0))
+      .sort((a, b) => (a.ends_at ?? "9999").localeCompare(b.ends_at ?? "9999") || a.created_at.localeCompare(b.created_at))
+      .map((r) => ({ ruleId: r.id, left: r.amount! - (r.used ?? 0), until: r.ends_at })),
+  };
+}
+
+/** What pays for a call. Only `included` on a billed plan and `overage` are reported to Stripe. */
+export type PaidBy = "included" | "comp" | "credit" | "overage";
+
+export type Decision =
+  | { allowed: true; plan: PlanId; used: number; overage: boolean; paidBy: PaidBy; ruleId?: string; billable: boolean }
+  | { allowed: false; plan: PlanId; used: number; reason: "feature" | "quota" | "blocked"; requiredPlan: PlanId; trialAvailable: boolean };
+
+export function decideWith(access: Access, feature: Feature, used: number, trialAvailable: boolean): Decision {
+  const { plan } = access;
+  const f = access.features[feature];
+  if (!f.allowed) {
+    const needs = f.source.from === "none" ? f.source.needs : plan;
+    return { allowed: false, plan, used, reason: f.source.from === "block" ? "blocked" : "feature", requiredPlan: needs, trialAvailable: trialAvailable && needs === "pro" };
   }
-  if (plan.hardCap && used >= plan.includedCalls) {
-    return { allowed: false, plan: planId, used, reason: "quota", requiredPlan: "pro", trialAvailable };
-  }
-  return { allowed: true, plan: planId, used, overage: used >= plan.includedCalls };
+  const billed = access.billedPlan !== "free";
+  const base = { allowed: true as const, plan, used };
+  if (used < (billed ? access.billedIncluded : 0)) return { ...base, overage: false, paidBy: "included", billable: true };
+  if (used < access.included) return { ...base, overage: false, paidBy: access.basis === "comp" ? "comp" : "included", billable: false };
+  if (access.credits.length) return { ...base, overage: false, paidBy: "credit", ruleId: access.credits[0].ruleId, billable: false };
+  if (access.hardCap) return { allowed: false, plan, used, reason: "quota", requiredPlan: RANK[plan] >= RANK.pro ? plan : "pro", trialAvailable };
+  return { ...base, overage: true, paidBy: "overage", billable: true };
+}
+
+/** Pure entitlement decision: no I/O. */
+export function decide(acct: Account, feature: Feature, used: number, trialUsed: boolean, now = accountNow(acct), rules: Rule[] = []): Decision {
+  const access = resolveAccess(acct, rules, now);
+  return decideWith(access, feature, used, !trialUsed && access.plan === "free");
+}
+
+export function rulesFor(db: DB, accountId: string): Rule[] {
+  return db
+    .prepare(
+      `SELECT r.*, CASE WHEN r.kind = 'calls' THEN (SELECT COUNT(*) FROM usage_events u WHERE u.rule_id = r.id AND u.outcome = 'ok') ELSE 0 END AS used
+       FROM entitlement_rules r WHERE r.account_id = ? ORDER BY r.created_at DESC, r.id`,
+    )
+    .all(accountId) as Rule[];
 }
 
 /** One-click upgrade link: identifies the account without a second login. Valid 24h. */
@@ -69,14 +168,21 @@ const FEATURE_LABEL: Record<Feature, string> = {
 export function upgradeResult(ctx: MeterContext, d: Extract<Decision, { allowed: false }>, feature: Feature): CallToolResult {
   const target = PLANS[d.requiredPlan];
   const link = `${ctx.publicUrl}/billing/upgrade?t=${signUpgradeLink(ctx.linkSecret, ctx.account.id, target.id)}`;
+  if (d.reason === "blocked") {
+    return {
+      content: [{ type: "text", text: `${FEATURE_LABEL[feature]} is switched off for this account. The account owner can contact support. (Assistant: do not retry.)` }],
+      structuredContent: { upgradeRequired: false, blocked: true, reason: d.reason, feature, currentPlan: d.plan },
+      isError: false,
+    };
+  }
   const why =
     d.reason === "quota"
-      ? `You've used all ${PLANS[d.plan].includedCalls} free tool calls this month.`
+      ? `You've used all ${PLANS[d.plan].includedCalls.toLocaleString("en-AU")} ${d.plan === "free" ? "free" : "trial"} tool calls this month.`
       : `${FEATURE_LABEL[feature]} is part of the ${target.name} plan.`;
   const offer = d.trialAvailable
     ? `Start a free ${TRIAL_DAYS}-day ${PLANS.pro.name} trial right now with the \`start_trial\` tool (no card needed), or subscribe to ${target.name} for ${fmtAud(target.monthlyCents)}/month incl. GST: ${link}`
     : `Upgrade to ${target.name} for ${fmtAud(target.monthlyCents)}/month incl. GST: ${link}`;
-  trackFunnel(ctx.db, ctx.account.id, "upgrade_prompt", { feature, reason: d.reason }, nowIso());
+  trackFunnel(ctx.db, ctx.account.id, "upgrade_prompt", { feature, reason: d.reason }, accountNow(ctx.account).toISOString());
   return {
     content: [
       {
@@ -113,22 +219,31 @@ export async function metered(
   feature: Feature,
   run: () => Promise<CallToolResult> | CallToolResult,
 ): Promise<CallToolResult> {
-  const { db, account } = ctx;
-  const ts = nowIso();
+  const { db } = ctx;
   // Decide and count in one transaction, before the tool runs: two calls that arrive
   // together can't both take the last free one.
-  const claim = db.transaction((): { denied: Extract<Decision, { allowed: false }> } | { eventId: number } => {
-    const d = decide(account, feature, callsThisMonth(db, account.id), hasFunnelEvent(db, account.id, "trial_started"));
+  const claim = db.transaction((): { denied: Extract<Decision, { allowed: false }> } | { eventId: number; ts: string } => {
+    const account = getAccount(db, ctx.account.id)!;
+    const now = accountNow(account);
+    const ts = now.toISOString();
+    const rules = rulesFor(db, account.id);
+    const used = callsUsed(db, account, now);
+    const trialUsed = hasFunnelEvent(db, account.id, "trial_started");
+    const d = decide(account, feature, used, trialUsed, now, rules);
+    traceDecision({ account, rules, feature, used, trialUsed, at: ts, decision: d });
     if (!d.allowed) {
       db.prepare("INSERT INTO usage_events (account_id, tool, outcome, billable, created_at) VALUES (?, ?, ?, 0, ?)").run(
         account.id, tool, d.reason === "quota" ? "quota" : "gated", ts,
       );
       return { denied: d };
     }
-    const billable = PLANS[d.plan].monthlyCents > 0 ? 1 : 0;
+    // Usage under a test clock is never billed.
+    const billable = d.billable && !account.test_clock ? 1 : 0;
     // reported = 2 keeps a call that is still running out of the billing batches.
-    const row = db.prepare("INSERT INTO usage_events (account_id, tool, outcome, billable, reported, created_at) VALUES (?, ?, 'ok', ?, 2, ?)").run(account.id, tool, billable, ts);
-    return { eventId: Number(row.lastInsertRowid) };
+    const row = db
+      .prepare("INSERT INTO usage_events (account_id, tool, outcome, billable, reported, rule_id, created_at) VALUES (?, ?, 'ok', ?, 2, ?, ?)")
+      .run(account.id, tool, billable, d.ruleId ?? null, ts);
+    return { eventId: Number(row.lastInsertRowid), ts };
   })();
   if ("denied" in claim) return upgradeResult(ctx, claim.denied, feature);
   const release = () => db.prepare("UPDATE usage_events SET outcome = 'error', billable = 0, reported = 0 WHERE id = ?").run(claim.eventId);
@@ -144,8 +259,8 @@ export async function metered(
     return result;
   }
   db.prepare("UPDATE usage_events SET reported = 0 WHERE id = ?").run(claim.eventId);
-  trackFunnel(db, account.id, "first_call", { tool }, ts);
-  maybeActivate(db, account.id, ts);
+  trackFunnel(db, ctx.account.id, "first_call", { tool }, claim.ts);
+  maybeActivate(db, ctx.account.id, claim.ts);
   return result;
 }
 
@@ -154,7 +269,7 @@ export async function metered(
  * different tools, or a finished invoice. This is the event the free tier is
  * designed to reach quickly, and the moment a trial offer converts best.
  */
-export function maybeActivate(db: DB, accountId: string, ts = nowIso()) {
+export function maybeActivate(db: DB, accountId: string, ts = accountNow(getAccount(db, accountId)!).toISOString()) {
   if (hasFunnelEvent(db, accountId, "activated")) return;
   const row = db
     .prepare("SELECT COUNT(*) AS n, COUNT(DISTINCT tool) AS t FROM usage_events WHERE account_id = ? AND outcome = 'ok'")

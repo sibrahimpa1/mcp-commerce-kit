@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { nowIso, type DB } from "../db.js";
-import { getAccount, monthKey } from "../accounts.js";
+import { addMonths, callsBetween, getAccount, monthKey } from "../accounts.js";
 import { PLANS, exGst } from "./plans.js";
 import type { BillingProvider } from "./stripe.js";
 
@@ -96,9 +96,8 @@ export async function sendBatch(db: DB, billing: BillingProvider, b: MeterBatch,
 /** Calls and overage revenue for the month the usage happened in, not the month it was sent. */
 export function rollUpMonth(db: DB, accountId: string, month = monthKey()) {
   const acct = getAccount(db, accountId)!;
-  const { n } = db
-    .prepare("SELECT COUNT(*) AS n FROM usage_events WHERE account_id = ? AND outcome = 'ok' AND substr(created_at,1,7) = ?")
-    .get(accountId, month) as { n: number };
+  const start = new Date(`${month}-01T00:00:00Z`);
+  const n = callsBetween(db, accountId, start, addMonths(start, 1));
   const plan = PLANS[acct.plan];
   const overCents = Math.round(Math.max(0, n - plan.includedCalls) * plan.overageCentsPerCall);
   db.prepare(
@@ -110,4 +109,17 @@ export function rollUpMonth(db: DB, accountId: string, month = monthKey()) {
 /** After a crash: a call that never finished is neither counted nor billed. Run once at start. */
 export function recoverUsage(db: DB): number {
   return Number(db.prepare("UPDATE usage_events SET outcome = 'error', billable = 0, reported = 0 WHERE reported = 2").run().changes);
+}
+
+/** Fold billed usage older than 90 days into one row per account and day. */
+export function foldOldUsage(db: DB, now = new Date()) {
+  const before = `${new Date(now.getTime() - 90 * 86_400_000).toISOString().slice(0, 10)}T00:00:00.000Z`;
+  db.transaction(() => {
+    const where = "created_at < ? AND rule_id IS NULL AND NOT (billable = 1 AND reported != 1)";
+    db.prepare(
+      `INSERT INTO usage_daily (account_id, day, calls) SELECT account_id, substr(created_at, 1, 10), COUNT(*) FROM usage_events WHERE ${where} AND outcome = 'ok' GROUP BY 1, 2
+       ON CONFLICT(account_id, day) DO UPDATE SET calls = calls + excluded.calls`,
+    ).run(before);
+    db.prepare(`DELETE FROM usage_events WHERE ${where}`).run(before);
+  })();
 }

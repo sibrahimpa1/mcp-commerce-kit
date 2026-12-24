@@ -1,5 +1,6 @@
 import type { DB } from "../db.js";
 import { PLANS, PARTNER_DEFAULTS, exGst, type PlanId } from "../billing/plans.js";
+import { seedConsole } from "./seedConsole.js";
 import { createPartner } from "../partners/partners.js";
 
 /**
@@ -13,7 +14,7 @@ import { createPartner } from "../partners/partners.js";
  * developer/SMB tools (activation 35–55%, trial→paid 20–35%, monthly churn
  * 2–5%), not tuned to look good.
  */
-function mulberry32(seed: number) {
+export function mulberry32(seed: number) {
   return () => {
     seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
     let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
@@ -38,7 +39,11 @@ const LAST = ["Coffee", "Joinery", "Physio", "Electrical", "Bookkeeping", "Lands
 
 export function seedIfEmpty(db: DB, now = new Date()): { accounts: number; partners: number } | null {
   const n = (db.prepare("SELECT COUNT(*) AS n FROM accounts WHERE synthetic = 1").get() as { n: number }).n;
-  if (n > 0) return null;
+  if (n > 0) {
+    // A database from before the console existed: add the detail to the accounts it has.
+    if (!db.prepare("SELECT 1 FROM usage_daily LIMIT 1").get()) seedConsole(db, now);
+    return null;
+  }
   return seed(db, now);
 }
 
@@ -177,5 +182,6 @@ export function seed(db: DB, now = new Date()) {
     }
   });
   run();
+  seedConsole(db, now);
   return { accounts: count, partners: partners.length };
 }

@@ -37,7 +37,7 @@ const gst = await stripe.taxRates.create({
   tax_type: "gst",
 });
 
-const env: Record<string, string> = { STRIPE_TAX_RATE_GST: gst.id, STRIPE_METER_EVENT_NAME: EVENT };
+const env: Record<string, string> = { STRIPE_TAX_RATE_GST: gst.id, STRIPE_METER_EVENT_NAME: EVENT, STRIPE_METER_ID: meter.id };
 for (const plan of [PLANS.pro, PLANS.business]) {
   const product = await stripe.products.create({ name: `Wattle ${plan.name}`, description: plan.pitch, metadata: { plan: plan.id } });
   const base = await stripe.prices.create({

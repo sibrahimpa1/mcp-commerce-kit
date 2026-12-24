@@ -2,7 +2,7 @@ import Stripe from "stripe";
 import { randomUUID } from "node:crypto";
 import type { Config } from "../config.js";
 import { nowIso, type DB } from "../db.js";
-import { trackFunnel, type Account } from "../accounts.js";
+import { addMonths, trackFunnel, type Account } from "../accounts.js";
 import { PLANS, exGst, type PlanId } from "./plans.js";
 
 export { applyStripeEvent, receiveWebhook, signPayload, verifyWebhook } from "./webhooks.js";
@@ -21,6 +21,8 @@ export interface BillingProvider {
   createCheckout(acct: Account, plan: PlanId): Promise<{ url: string }>;
   /** `identifier` stays the same across retries of one batch, so Stripe counts it once. */
   reportUsage(acct: Account, calls: number, identifier: string, usedAt: Date): Promise<void>;
+  /** Calls the processor has on its meter for one account and period. */
+  meterTotal(acct: Account, start: Date, end: Date): Promise<number>;
 }
 
 /** Stripe subscriptions that are still running: a second checkout would bill the customer twice. */
@@ -75,7 +77,20 @@ export class StripeBilling implements BillingProvider {
       payload: { stripe_customer_id: acct.stripe_customer_id!, value: String(calls) },
     });
   }
+  async meterTotal(acct: Account, start: Date, end: Date) {
+    const meter = this.env.STRIPE_METER_ID;
+    if (!meter) throw new Error("STRIPE_METER_ID is not set. Run `npm run stripe:setup`.");
+    if (!acct.stripe_customer_id) return 0;
+    let total = 0;
+    // Stripe wants whole minutes, and an end that isn't in the future.
+    const minute = (d: Date) => Math.floor(Math.min(d.getTime(), Date.now()) / 60_000) * 60;
+    for await (const s of this.stripe.billing.meters.listEventSummaries(meter, { customer: acct.stripe_customer_id, start_time: minute(start), end_time: minute(end), limit: 100 })) total += s.aggregated_value;
+    return total;
+  }
 }
+
+/** down: refused | timeout: accepted, but the answer never arrived | lost: acknowledged, never recorded */
+export type MeterFault = "down" | "timeout" | "lost";
 
 export class DemoBilling implements BillingProvider {
   mode = "demo" as const;
@@ -86,8 +101,19 @@ export class DemoBilling implements BillingProvider {
     trackFunnel(this.db, acct.id, "checkout_started", { plan });
     return { url: `${this.cfg.publicUrl}/billing/demo-checkout/${id}` };
   }
-  async reportUsage() {
-    /* nothing to call: the batch in meter_batches is the record */
+  /** Makes the next delivery misbehave the way a network does. Used by tests and the console. */
+  fault: MeterFault | null = null;
+  async reportUsage(acct: Account, calls: number, identifier: string, usedAt: Date) {
+    const fault = this.fault;
+    this.fault = null;
+    if (fault === "down") throw new Error("503 from the meter");
+    const put = (id: string) =>
+      this.db.prepare("INSERT OR IGNORE INTO demo_meter_events (identifier, account_id, calls, used_at, received_at) VALUES (?, ?, ?, ?, ?)").run(id, acct.id, calls, usedAt.toISOString(), nowIso());
+    if (fault !== "lost") put(identifier);
+    if (fault === "timeout") throw new Error("timed out waiting for the meter");
+  }
+  async meterTotal(acct: Account, start: Date, end: Date) {
+    return (this.db.prepare("SELECT COALESCE(SUM(calls), 0) AS n FROM demo_meter_events WHERE account_id = ? AND cancelled_at IS NULL AND used_at >= ? AND used_at < ?").get(acct.id, start.toISOString(), end.toISOString()) as { n: number }).n;
   }
 
   /** Build the events Stripe would send for a completed subscription checkout. */
@@ -103,7 +129,12 @@ export class DemoBilling implements BillingProvider {
     const meta = { account_id: s.account_id, plan: s.plan };
     const ev = (type: string, object: Record<string, unknown>) =>
       ({ id: `evt_demo_${randomUUID().replace(/-/g, "").slice(0, 20)}`, object: "event", type, created, livemode: false, data: { object } }) as unknown as Stripe.Event;
+    const end = Math.floor(addMonths(new Date(created * 1000), 1).getTime() / 1000);
     return [
+      ev("customer.subscription.created", {
+        object: "subscription", id: subscription, customer, status: "active", metadata: meta,
+        items: { data: [{ price: { metadata: { plan: s.plan } }, current_period_start: created, current_period_end: end }] },
+      }),
       ev("checkout.session.completed", {
         object: "checkout.session", id: s.id, mode: "subscription", client_reference_id: s.account_id,
         customer, subscription, currency: "aud", amount_total: amount, metadata: meta, payment_status: "paid",

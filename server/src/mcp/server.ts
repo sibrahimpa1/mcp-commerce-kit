@@ -7,8 +7,8 @@ import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from "@model
 import { z } from "zod";
 import type { Config } from "../config.js";
 import { nowIso, type DB } from "../db.js";
-import { callsThisMonth, getAccount, hasFunnelEvent, planSummary, startTrial, effectivePlan, type Account } from "../accounts.js";
-import { metered, maybeActivate, signUpgradeLink, type MeterContext } from "../billing/entitlements.js";
+import { callsUsed, getAccount, hasFunnelEvent, planSummary, startTrial, effectivePlan, type Account } from "../accounts.js";
+import { metered, maybeActivate, resolveAccess, rulesFor, signUpgradeLink, type MeterContext } from "../billing/entitlements.js";
 import { PLANS, TRIAL_DAYS, type PlanId } from "../billing/plans.js";
 import { brandFor } from "../partners/partners.js";
 import { lookupAbn, SYNTHETIC_REGISTER } from "../domain/abn.js";
@@ -142,25 +142,25 @@ export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined
     async (args) =>
       metered(ctx(), "create_invoice", "invoice_create", () => {
         const a = getAccount(db, account.id)!;
-        const plan = PLANS[effectivePlan(a)];
+        const access = resolveAccess(a, rulesFor(db, a.id));
         const id = `inv_${randomUUID().slice(0, 8)}`;
         const inv: Invoice = buildInvoice(args, `DRAFT-${id.slice(4)}`);
-        if (!plan.features.includes("invoice_unbranded")) inv.watermark = `Draft · made with ${brand} Free`;
+        if (!access.features.invoice_unbranded.allowed) inv.watermark = `Draft · made with ${brand} Free`;
         db.prepare("INSERT INTO invoices (id, account_id, number, data, created_at) VALUES (?, ?, ?, ?, ?)").run(id, a.id, inv.number, JSON.stringify(inv), nowIso());
         maybeActivate(db, a.id);
-        const canFinalize = plan.features.includes("invoice_finalize");
+        const canFinalize = access.features.invoice_finalize.allowed;
         return json(
           {
             invoiceId: id,
             invoice: inv,
-            plan: plan.id,
+            plan: access.plan,
             canFinalize,
             upgradeUrl: canFinalize ? null : `${cfg.publicUrl}/billing/upgrade?t=${signUpgradeLink(cfg.linkSecret, a.id, "pro")}`,
-            trialAvailable: !canFinalize && !hasFunnelEvent(db, a.id, "trial_started"),
+            trialAvailable: !canFinalize && access.features.invoice_finalize.source.from === "none" && !hasFunnelEvent(db, a.id, "trial_started"),
           },
           `${inv.title} ${inv.number} for ${inv.buyer.name}: ${fmtAud(inv.totals.inclusiveCents)} incl. GST ${fmtAud(inv.totals.gstCents)}. ` +
             (inv.compliance.ok ? "Meets ATO tax-invoice requirements." : `Needs attention: ${inv.compliance.issues.join(" ")}`) +
-            (canFinalize ? "" : " This is a watermarked draft (Free plan)."),
+            (inv.watermark ? " This is a watermarked draft (Free plan)." : ""),
         );
       }),
   );
@@ -247,11 +247,12 @@ export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined
     },
     async () => {
       const a = getAccount(db, account.id)!;
-      const s = planSummary(a, callsThisMonth(db, a.id));
+      const s = planSummary(a, resolveAccess(a, rulesFor(db, a.id)), callsUsed(db, a));
       const trialAvailable = s.plan === "free" && !hasFunnelEvent(db, a.id, "trial_started");
       const text =
         `Plan: ${s.planName}${s.status === "trialing" ? ` (trial until ${s.trialEndsAt?.slice(0, 10)})` : ""}. ` +
-        `${s.callsUsed} of ${s.callsIncluded.toLocaleString("en-AU")} ${s.hardCap ? "free" : "included"} calls used this month.` +
+        `${s.callsUsed} of ${s.callsIncluded.toLocaleString("en-AU")} ${s.hardCap ? "" : "included "}calls used, resets ${s.resetsAt.slice(0, 10)}.` +
+        (s.credits ? ` ${s.credits.toLocaleString("en-AU")} extra calls in credit.` : "") +
         (trialAvailable ? ` A free ${TRIAL_DAYS}-day Pro trial is available (start_trial).` : "");
       return json({ ...s, trialAvailable, plans: Object.values(PLANS).map(({ id, name, monthlyCents, includedCalls, pitch }) => ({ id, name, priceAudInclGst: monthlyCents / 100, includedCalls, pitch })) }, text);
     },
@@ -269,7 +270,7 @@ export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined
       if (hasFunnelEvent(db, a.id, "trial_started")) return json({ started: false }, "This account has already used its free trial.");
       if (effectivePlan(a) !== "free") return json({ started: false }, `Already on ${PLANS[effectivePlan(a)].name}.`);
       const t = startTrial(db, a.id);
-      return json({ started: true, trialEndsAt: t.trial_ends_at }, `Pro trial started. It runs until ${t.trial_ends_at!.slice(0, 10)}; no card needed. Pro tools work now.`);
+      return json({ started: true, trialEndsAt: t.trial_ends_at }, `Pro trial started. It runs until ${t.trial_ends_at!.slice(0, 10)}. No card needed. Pro tools work now.`);
     },
   );
 

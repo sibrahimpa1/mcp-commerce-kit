@@ -2,7 +2,9 @@ import { loadConfig } from "./config.js";
 import { openDb, prune } from "./db.js";
 import { createApp } from "./app.js";
 import { flushUsage } from "./billing/stripe.js";
-import { recoverUsage } from "./billing/metering.js";
+import { foldOldUsage, recoverUsage } from "./billing/metering.js";
+import { advanceDue } from "./billing/subscriptions.js";
+import { pruneRequests } from "./console/requests.js";
 import { seedIfEmpty } from "./gtm/seed.js";
 
 const cfg = loadConfig();
@@ -16,9 +18,12 @@ const { app, billing, state } = createApp(cfg, db);
 
 let working: Promise<unknown> = Promise.resolve();
 const tick = () => {
-  try { prune(db); } catch (e) { console.error("[prune]", (e as Error).message); }
+  for (const [name, job] of [["lifecycle", () => advanceDue(db, cfg.demoBilling)], ["prune", () => { prune(db); pruneRequests(db); foldOldUsage(db); }]] as const) {
+    try { job(); } catch (e) { console.error(`[${name}]`, (e as Error).message); }
+  }
   working = flushUsage(db, billing).catch((e) => console.error("[usage] flush failed:", e.message));
 };
+tick();
 const timer = setInterval(tick, 60_000);
 
 const server = app.listen(cfg.port, cfg.host, () => {
