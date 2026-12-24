@@ -1,6 +1,6 @@
 import Stripe from "stripe";
 import { nowIso, type DB } from "../db.js";
-import { getAccount, setPlan, trackFunnel, type Account } from "../accounts.js";
+import { getAccount, monthKey, setPlan, trackFunnel, type Account } from "../accounts.js";
 import { PLANS, exGst, type PlanId } from "./plans.js";
 import { recordRevenue } from "./revenue.js";
 
@@ -80,7 +80,7 @@ const HANDLED = new Set(["checkout.session.completed", "customer.subscription.cr
 
 function change(db: DB, event: Stripe.Event, obj: Record<string, any>, acct: Account): Omit<ApplyResult, "accountId"> {
   if (event.type === "invoice.paid") {
-    recordRevenue(db, acct, obj.amount_paid ?? 0, obj.total_excluding_tax ?? exGst(obj.amount_paid ?? 0));
+    invoicePaid(db, event, obj, acct);
     return { outcome: "applied" };
   }
   if (!HANDLED.has(event.type)) return { outcome: "ignored", detail: "event type not used" };
@@ -101,7 +101,9 @@ function change(db: DB, event: Stripe.Event, obj: Record<string, any>, acct: Acc
     }
     case "customer.subscription.created":
     case "customer.subscription.updated": {
-      if (obj.status === "incomplete") return { outcome: "ignored", detail: "first payment not completed" };
+      if (obj.status === "incomplete" || (obj.status === "incomplete_expired" && subscription !== acct.stripe_subscription_id)) return { outcome: "ignored", detail: "first payment not completed" };
+      // A second subscription only takes over once it is paid for.
+      if (other && ["active", "past_due"].includes(acct.status) && obj.status !== "active" && obj.status !== "trialing") return { outcome: "ignored", detail: "not the account's current subscription" };
       const item = obj.items?.data?.[0];
       setPlan(db, acct.id, planOf(obj) ?? acct.plan, STATUS_MAP[obj.status] ?? acct.status, {
         customerId: obj.customer,
@@ -109,6 +111,7 @@ function change(db: DB, event: Stripe.Event, obj: Record<string, any>, acct: Acc
         periodStart: iso(item?.current_period_start ?? obj.current_period_start),
         periodEnd: iso(item?.current_period_end ?? obj.current_period_end),
       });
+      if (typeof obj.cancel_at_period_end === "boolean") db.prepare("UPDATE accounts SET cancel_at_period_end = ? WHERE id = ?").run(obj.cancel_at_period_end ? 1 : 0, acct.id);
       break;
     }
     case "customer.subscription.deleted": {
@@ -128,6 +131,34 @@ function change(db: DB, event: Stripe.Event, obj: Record<string, any>, acct: Acc
   }
   db.prepare("UPDATE accounts SET stripe_event_at = ? WHERE id = ?").run(event.created, acct.id);
   return { outcome: "applied" };
+}
+
+const INVOICE_KIND: Record<string, "start" | "renewal" | "change"> = { subscription_create: "start", subscription_cycle: "renewal", subscription_update: "change" };
+
+/**
+ * Keep the invoice for the account page and book the month it was paid in. The
+ * monthly figure is the plan's price, not the amount: a proration, a credit or
+ * extra calls on the invoice don't change what the subscription is worth.
+ */
+function invoicePaid(db: DB, event: Stripe.Event, obj: Record<string, any>, acct: Account) {
+  const details = obj.parent?.subscription_details;
+  const total: number = obj.total ?? obj.amount_paid ?? 0;
+  const current = acct.plan !== "free" && acct.stripe_subscription_id === details?.subscription;
+  const plan = current ? acct.plan : planOf({ metadata: details?.metadata }) ?? acct.plan;
+  if (total > 0) {
+    const list = PLANS[plan].monthlyCents;
+    recordRevenue(db, { ...acct, plan }, list, exGst(list), monthKey(new Date(event.created * 1000)));
+  }
+  const kind = INVOICE_KIND[obj.billing_reason];
+  if (!kind) return;
+  const settled = kind === "renewal" ? Number(db.prepare("UPDATE billing_invoices SET status = 'paid' WHERE account_id = ? AND status = 'open'").run(acct.id).changes) : 0;
+  if (!settled) {
+    const lines = ((obj.lines?.data ?? []) as { description?: string; amount?: number }[]).map((l) => ({ label: String(l.description ?? PLANS[plan].name).slice(0, 200), cents: Number(l.amount) || 0 }));
+    db.prepare("INSERT INTO billing_invoices (account_id, kind, status, lines, total_cents, created_at) VALUES (?, ?, 'paid', ?, ?, ?)").run(
+      acct.id, kind, JSON.stringify(lines.length ? lines : [{ label: `${PLANS[plan].name}, monthly`, cents: total }]), total, new Date(event.created * 1000).toISOString());
+  }
+  // An undo of an earlier change must not void this one.
+  db.prepare("UPDATE accounts SET version = version + 1 WHERE id = ?").run(acct.id);
 }
 
 export function applyStripeEvent(db: DB, event: Stripe.Event): ApplyOutcome {

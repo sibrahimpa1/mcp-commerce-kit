@@ -28,9 +28,13 @@ function useFeed<T extends { id: number }>(path: string, live: boolean) {
     const t = setInterval(() => { if (!document.hidden) void poll(); }, 2000);
     return () => clearInterval(t);
   }, [live, poll]);
+  const toast = useToast();
   const older = async () => {
-    const r = await api<{ rows: T[] }>(`${path}${sep}before=${rows!.at(-1)!.id}`);
-    setRows((x) => [...(x ?? []), ...r.rows]); setEnd(r.rows.length < 100);
+    try {
+      const r = await api<{ rows: T[] }>(`${path}${sep}before=${rows!.at(-1)!.id}`);
+      // A double click asks twice for the same page.
+      setRows((x) => [...(x ?? []), ...r.rows.filter((n) => !x?.some((o) => o.id === n.id))]); setEnd(r.rows.length < 100);
+    } catch (e) { toast({ text: (e as Error).message, bad: true }); }
   };
   return { rows: first.fresh ? rows : undefined, error: first.error, counts: first.data?.counts, tools: first.data?.tools, reload: first.reload, poll, older, end };
 }

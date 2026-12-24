@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { nowIso, type DB } from "../db.js";
-import { addMonths, callsBetween, getAccount, monthKey } from "../accounts.js";
-import { PLANS, exGst } from "./plans.js";
+import { addMonths, callsBetween, compedBetween, getAccount, monthKey } from "../accounts.js";
+import { PLANS, exGst, type PlanId } from "./plans.js";
 import type { BillingProvider } from "./stripe.js";
 
 /**
@@ -98,8 +98,11 @@ export function rollUpMonth(db: DB, accountId: string, month = monthKey()) {
   const acct = getAccount(db, accountId)!;
   const start = new Date(`${month}-01T00:00:00Z`);
   const n = callsBetween(db, accountId, start, addMonths(start, 1));
-  const plan = PLANS[acct.plan];
-  const overCents = Math.round(Math.max(0, n - plan.includedCalls) * plan.overageCentsPerCall);
+  // The plan of that month, which a cancellation or a change since then doesn't rewrite.
+  const booked = db.prepare("SELECT plan FROM revenue_months WHERE account_id = ? AND month = ?").get(accountId, month) as { plan: PlanId } | undefined;
+  const plan = PLANS[booked && booked.plan !== "free" ? booked.plan : acct.plan];
+  const billed = n - compedBetween(db, accountId, start, addMonths(start, 1));
+  const overCents = Math.round(Math.max(0, billed - plan.includedCalls) * plan.overageCentsPerCall);
   db.prepare(
     `INSERT INTO revenue_months (account_id, month, plan, mrr_cents, usage_cents, calls) VALUES (?, ?, ?, 0, ?, ?)
      ON CONFLICT(account_id, month) DO UPDATE SET usage_cents = excluded.usage_cents, calls = excluded.calls`,

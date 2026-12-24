@@ -1,17 +1,29 @@
 import express, { Router } from "express";
 import type { Config } from "../config.js";
 import type { DB } from "../db.js";
-import { getAccount } from "../accounts.js";
+import { getAccount, usageWindow, type Account } from "../accounts.js";
 import { PLANS, exGst, type PlanId } from "./plans.js";
 import { verifyUpgradeLink } from "./entitlements.js";
 import { DemoBilling, hasLiveSubscription, receiveWebhook, signPayload, type BillingProvider } from "./stripe.js";
 import { rateLimit, sameOriginOnly } from "../http.js";
 import { fmtAud } from "../domain/gst.js";
 import { esc, page } from "../web/page.js";
-import { brandFor } from "../partners/partners.js";
+import { brandFor, resellerOf } from "../partners/partners.js";
+import { checkoutEvents, covers, quote, settle, type Quote } from "./checkout.js";
 
 export function billingRouter(cfg: Config, db: DB, billing: BillingProvider): Router {
   const r = Router();
+
+  /** Why this account can't buy the plan through a link, as a page. */
+  function refusal(acct: Account, plan: PlanId): string | null {
+    const opts = { brand: brandFor(db, acct) };
+    const seller = resellerOf(db, acct);
+    if (seller) return page("Ask your provider", `<h1>${esc(seller)} manages your plan</h1><p>Ask them to change it. Nothing to pay here.</p>`, opts);
+    if (acct.test_clock) return page("Test clock", "<h1>This account runs on a test clock</h1><p>Reset the clock first, then open the link again.</p>", opts);
+    // With Stripe, its portal also handles a move to a smaller plan.
+    const has = billing.mode === "demo" ? covers(acct, plan) : hasLiveSubscription(acct) && acct.status === "active" && acct.plan === plan;
+    return has ? page("Already active", `<h1>You already have ${esc(PLANS[acct.plan].name)}</h1><p>${acct.plan === plan ? "" : `It includes everything in ${esc(PLANS[plan].name)}. `}Nothing to pay.</p>`, opts) : null;
+  }
 
   // Stripe needs the exact raw bytes to verify the signature, so this route
   // must see the body before any JSON parser does.
@@ -33,10 +45,8 @@ export function billingRouter(cfg: Config, db: DB, billing: BillingProvider): Ro
       res.status(400).send(page("Link expired", `<h1>This link has expired</h1><p>Ask your assistant for a new upgrade link.</p>`));
       return;
     }
-    if (hasLiveSubscription(acct) && acct.plan === link.plan) {
-      res.send(page("Already active", `<h1>You already have ${esc(PLANS[acct.plan].name)}</h1><p>Nothing to pay.</p>`, { brand: brandFor(db, acct) }));
-      return;
-    }
+    const no = refusal(acct, link.plan);
+    if (no) { res.send(no); return; }
     try {
       const { url } = await billing.createCheckout(acct, link.plan);
       res.redirect(303, url);
@@ -46,51 +56,67 @@ export function billingRouter(cfg: Config, db: DB, billing: BillingProvider): Ro
     }
   });
 
-  r.get("/billing/demo-checkout/:id", (req, res) => {
-    const s = db.prepare("SELECT * FROM checkout_sessions WHERE id = ?").get(req.params.id) as
-      | { id: string; account_id: string; plan: PlanId; status: string }
-      | undefined;
-    if (!s) { res.status(404).send(page("Not found", "<h1>Checkout session not found</h1>")); return; }
-    const acct = getAccount(db, s.account_id)!;
-    const plan = PLANS[s.plan];
-    const net = exGst(plan.monthlyCents);
-    res.send(
-      page(
-        "Checkout",
-        `<h1>Wattle ${esc(plan.name)}</h1>
-         <p>${plan.includedCalls.toLocaleString("en-AU")} calls a month, then ${plan.overageCentsPerCall}¢ each</p>
-         <table>
-           <tr><td>${esc(plan.name)} plan, monthly</td><td>${fmtAud(net)}</td></tr>
-           <tr><td>GST (10%)</td><td>${fmtAud(plan.monthlyCents - net)}</td></tr>
-           <tr class="total"><td>Total per month (AUD)</td><td>${fmtAud(plan.monthlyCents)}</td></tr>
-         </table>
-         <form method="post" action="/billing/demo-checkout/${esc(s.id)}/pay">
-           <label for="email">Billing email</label><input id="email" value="${esc(acct.email)}" disabled>
-           <label for="abn">ABN <span class="opt">optional</span></label><input id="abn" name="abn" maxlength="14" inputmode="numeric">
-           <button type="submit"${s.status === "complete" ? " disabled" : ""}>${s.status === "complete" ? "Paid" : `Pay ${fmtAud(plan.monthlyCents)}`}</button>
-         </form>
-         <p class="note">Demo checkout. No card, no real payment.</p>`,
-        { brand: brandFor(db, acct) },
-      ),
+  interface Session { id: string; account_id: string; plan: PlanId; status: "open" | "complete" }
+  const session = (id: unknown) => db.prepare("SELECT * FROM checkout_sessions WHERE id = ?").get(String(id)) as Session | undefined;
+  const missing = () => page("Not found", "<h1>Checkout session not found</h1>");
+
+  function checkoutPage(s: Session, acct: Account, q: Quote) {
+    const plan = PLANS[q.plan], brand = brandFor(db, acct), net = exGst(q.totalCents);
+    const title = q.kind === "overdue" ? "Pay your overdue invoice" : q.kind === "change" ? `Move to ${plan.name}` : `${brand} ${plan.name}`;
+    return page(
+      "Checkout",
+      `<h1>${esc(title)}</h1>
+       <p>${plan.includedCalls.toLocaleString("en-AU")} calls a month, then ${plan.overageCentsPerCall}¢ each</p>
+       <table>
+         ${q.kind === "start" && q.lines.length === 1 ? `<tr><td>${esc(plan.name)} plan, monthly</td><td>${fmtAud(net)}</td></tr>` : q.lines.map((l) => `<tr><td>${esc(l.label)}</td><td>${fmtAud(l.cents)}</td></tr>`).join("\n         ")}
+         <tr><td>${q.kind === "start" && q.lines.length === 1 ? "GST (10%)" : "Includes GST"}</td><td>${fmtAud(q.totalCents - net)}</td></tr>
+         <tr class="total"><td>${q.kind === "start" ? "Total per month (AUD)" : "Due now (AUD)"}</td><td>${fmtAud(q.totalCents)}</td></tr>
+       </table>
+       ${q.kind === "change" ? `<p>From ${esc(usageWindow(acct).end.toISOString().slice(0, 10))}: ${fmtAud(plan.monthlyCents)} a month</p>` : ""}
+       <form method="post" action="/billing/demo-checkout/${esc(s.id)}/pay">
+         <input type="hidden" name="kind" value="${q.kind}">
+         <label for="email">Billing email</label><input id="email" value="${esc(acct.email)}" disabled>
+         <button type="submit">Pay ${fmtAud(q.totalCents)}</button>
+       </form>
+       <p class="note">Demo checkout. No card, no real payment.</p>`,
+      { brand },
     );
+  }
+
+  r.get("/billing/demo-checkout/:id", (req, res) => {
+    const s = session(req.params.id);
+    if (!s) { res.status(404).send(missing()); return; }
+    const acct = getAccount(db, s.account_id)!;
+    if (s.status === "complete") { res.send(page("Paid", "<h1>This is paid</h1><p>Go back to your chat and carry on.</p>", { brand: brandFor(db, acct) })); return; }
+    const no = refusal(acct, s.plan);
+    res.send(no ?? checkoutPage(s, acct, quote(db, acct, s.plan)!));
   });
 
-  r.post("/billing/demo-checkout/:id/pay", (req, res) => {
+  r.post("/billing/demo-checkout/:id/pay", express.urlencoded({ extended: false, limit: "4kb" }), (req, res) => {
     if (!(billing instanceof DemoBilling)) { res.status(404).end(); return; }
-    const id = String(req.params.id);
-    // Claim the session first: a double click or a replayed form pays once.
-    const claimed = db.prepare("UPDATE checkout_sessions SET status = 'complete' WHERE id = ? AND status = 'open'").run(id);
-    if (Number(claimed.changes) > 0) {
-      for (const ev of billing.completedCheckoutEvents(id)) {
+    // One transaction: the session is claimed, what it sells is worked out again, and the payment applies, or none of it.
+    const refused = db.transaction((): { status: number; html: string } | null => {
+      const s = session(req.params.id);
+      if (!s) return { status: 404, html: missing() };
+      if (s.status === "complete") return null; // a double click or a replayed form pays once
+      const acct = getAccount(db, s.account_id)!;
+      const no = refusal(acct, s.plan);
+      if (no) return { status: 409, html: no };
+      const q = quote(db, acct, s.plan)!;
+      const seen = (req.body as { kind?: string } | undefined)?.kind;
+      if (seen !== undefined && seen !== q.kind) return { status: 409, html: checkoutPage(s, acct, q) }; // the amount changed since the page was opened
+      db.prepare("UPDATE checkout_sessions SET status = 'complete' WHERE id = ?").run(s.id);
+      settle(db, acct, q);
+      for (const ev of checkoutEvents(s.id, acct, q)) {
         const payload = JSON.stringify(ev);
         // Same path as a real Stripe delivery: sign, verify, apply, record.
-        receiveWebhook(db, payload, signPayload(payload, cfg.stripeWebhookSecret), cfg.stripeWebhookSecret, "demo");
+        const d = receiveWebhook(db, payload, signPayload(payload, cfg.stripeWebhookSecret), cfg.stripeWebhookSecret, "demo");
+        if (d.outcome === "failed") throw new Error("payment not applied");
       }
-    } else if (!db.prepare("SELECT 1 FROM checkout_sessions WHERE id = ?").get(id)) {
-      res.status(404).send(page("Not found", "<h1>Checkout session not found</h1>"));
-      return;
-    }
-    res.redirect(303, "/billing/success");
+      return null;
+    })();
+    if (refused) res.status(refused.status).send(refused.html);
+    else res.redirect(303, "/billing/success");
   });
 
   r.get("/billing/success", (_req, res) => {

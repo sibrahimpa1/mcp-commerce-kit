@@ -351,6 +351,10 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX demo_meter_time ON demo_meter_events(used_at);
   `,
+  // 3: what paid for a call, so a plan at no charge never turns into extra calls on an invoice.
+  `
+  ALTER TABLE usage_events ADD COLUMN paid_by TEXT;
+  `,
 ];
 
 export function openDb(path: string): DB {

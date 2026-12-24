@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { nowIso, type DB } from "../db.js";
-import { accountNow, addMonths, callsBetween, getAccount, monthKey, trackFunnel, usageWindow, type Account } from "../accounts.js";
+import { accountNow, addMonths, callsBetween, compedBetween, getAccount, monthKey, trackFunnel, usageWindow, type Account } from "../accounts.js";
 import { rulesFor, type Rule } from "./entitlements.js";
 import { previewChange, step, type Env, type InvoiceDraft, type Step } from "./lifecycle.js";
 import { PLANS, exGst, type PlanId } from "./plans.js";
@@ -15,7 +15,7 @@ export class Refused extends Error {
 
 export function envFor(db: DB, a: Account): Env {
   const p = a.partner_id ? (db.prepare("SELECT model, wholesale_discount FROM partners WHERE id = ?").get(a.partner_id) as { model: string; wholesale_discount: number } | undefined) : undefined;
-  return { rate: p?.model === "reseller" ? 1 - p.wholesale_discount : 1, usage: (start, end) => callsBetween(db, a.id, start, end) };
+  return { rate: p?.model === "reseller" ? 1 - p.wholesale_discount : 1, usage: (start, end) => callsBetween(db, a.id, start, end) - compedBetween(db, a.id, start, end) };
 }
 
 const STATE = [
@@ -266,9 +266,9 @@ export function advanceDue(db: DB, demo: boolean, now = new Date(), limit = 500)
   return n;
 }
 
-/** Money we owe back, taken off the next invoice. */
+/** Money we owe back, taken off the next invoice. No undo: the meter ledger already counts it as given. */
 export function addBalance(db: DB, id: string, cents: number, why: string) {
-  return mutate(db, id, { action: "credit" }, (a) => {
+  return mutate(db, id, { action: "credit", undoable: false }, (a) => {
     writeState(db, id, { ...a, balance_cents: (a.balance_cents ?? 0) + cents });
     return why;
   });

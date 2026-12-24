@@ -1,5 +1,5 @@
 import type { DB } from "../db.js";
-import { GRACE_DAYS, accountNow, addMonths, callsBetween, callsUsed, getAccount, hasFunnelEvent, usageWindow, type Account } from "../accounts.js";
+import { GRACE_DAYS, accountNow, addMonths, callsBetween, callsUsed, compedBetween, getAccount, hasFunnelEvent, usageWindow, type Account } from "../accounts.js";
 import { resolveAccess, rulesFor } from "../billing/entitlements.js";
 import { forecast } from "../billing/lifecycle.js";
 import { envFor } from "../billing/subscriptions.js";
@@ -98,7 +98,18 @@ export function accountDetail(db: DB, id: string) {
   const perMs = used / elapsed;
   const env = envFor(db, a);
   // Periods that haven't ended are estimated from this period's pace.
-  const paced = { ...env, usage: (s: Date, e: Date) => (e <= now ? env.usage(s, e) : Math.round(perMs * (e.getTime() - s.getTime()))) };
+  const access = resolveAccess(a, rules, now);
+  const comped = compedBetween(db, id, w.start, w.end);
+  const paced = {
+    ...env,
+    usage: (s: Date, e: Date) => {
+      if (e <= now) return env.usage(s, e);
+      const all = Math.round(perMs * (e.getTime() - s.getTime()));
+      // A plan at no charge goes on paying for the calls between the two allowances.
+      const free = access.basis === "comp" ? Math.max(0, Math.min(all, access.included) - access.billedIncluded) : 0;
+      return Math.max(0, all - Math.max(free, s.getTime() === w.start.getTime() ? comped : 0));
+    },
+  };
   const until = new Date(now.getTime() + 62 * DAY);
   const { steps, segments } = forecast(a, rules, now, until, paced);
 
@@ -110,7 +121,6 @@ export function accountDetail(db: DB, id: string) {
     const plan = history(db, a, now).filter((s) => s.from < end.toISOString()).at(-1)?.plan ?? "free";
     periods.push({ start: start.toISOString(), end: end.toISOString(), used: callsBetween(db, id, start, end), included: PLANS[plan].includedCalls });
   }
-  const access = resolveAccess(a, rules, now);
   const { clock_snapshot, stripe_event_at, invoice_seq, synthetic, ...pub } = a as Account & { invoice_seq: number };
   void clock_snapshot; void stripe_event_at; void invoice_seq; void synthetic;
   const partner = a.partner_id ? (db.prepare("SELECT name, model, white_label_name FROM partners WHERE id = ?").get(a.partner_id) as { name: string; model: string; white_label_name: string | null }) : null;

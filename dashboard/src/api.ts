@@ -73,7 +73,7 @@ export const FEATURE: Record<Feature, string> = {
   invoice_finalize: "Finalise invoices", bas_estimate: "BAS estimate", abn_bulk: "Bulk ABN check",
 };
 export interface Plan { id: PlanId; name: string; monthlyCents: number; includedCalls: number; overageCentsPerCall: number; features: Feature[] }
-export interface Meta { billing: "demo" | "stripe"; needsKey: boolean; mcpUrl: string; plans: Plan[] }
+export interface Meta { billing: "demo" | "stripe-test"; needsKey: boolean; mcpUrl: string; plans: Plan[] }
 
 export interface ListRow { id: string; name: string; email: string; plan: PlanId; status: Status; clock: boolean; reason: string | null; at: string | null; used: number | null; included: number }
 export type Source = { from: "plan"; plan: PlanId } | { from: "grant" | "block"; ruleId: string; reason: string; until: string | null } | { from: "none"; needs: PlanId };

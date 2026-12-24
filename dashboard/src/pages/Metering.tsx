@@ -5,7 +5,7 @@ import { Card, Empty, Failed, Head, Icon, Loading, Pill, useToast, useWidth, typ
 interface Finding { key: string; cause: "waiting" | "missing" | "extra" | "amount" | "unexplained"; accountId: string; day: string; ours: number; theirs: number; impactCents: number; fix: "send" | "cancel" | "credit" | null; note: string | null; email: string; business: string | null; plan: PlanId }
 interface Res {
   month: string; ours: number; theirs: number; accounts: number; matched: number; findings: Finding[]; waitingCustomer: number; settledWithPartner: number;
-  billing: "demo" | "stripe"; months: string[]; unbatched: number; days: { day: string; ours: number; theirs: number }[]; sent?: number; fixed?: string[]; skipped?: string[];
+  billing: "demo" | "stripe-test"; months: string[]; unbatched: number; days: { day: string; ours: number; theirs: number }[]; sent?: number; fixed?: string[]; skipped?: string[];
 }
 const CAUSE: Record<Finding["cause"], string> = { waiting: "Not sent", missing: "Lost after sending", extra: "Metered twice", amount: "Different amount", unexplained: "Totals differ" };
 const CAUSE_TONE: Record<Finding["cause"], Tone> = { waiting: "accent", missing: "bad", extra: "warn", amount: "warn", unexplained: "bad" };

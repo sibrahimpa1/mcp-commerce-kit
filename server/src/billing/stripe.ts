@@ -2,8 +2,8 @@ import Stripe from "stripe";
 import { randomUUID } from "node:crypto";
 import type { Config } from "../config.js";
 import { nowIso, type DB } from "../db.js";
-import { addMonths, trackFunnel, type Account } from "../accounts.js";
-import { PLANS, exGst, type PlanId } from "./plans.js";
+import { trackFunnel, type Account } from "../accounts.js";
+import type { PlanId } from "./plans.js";
 
 export { applyStripeEvent, receiveWebhook, signPayload, verifyWebhook } from "./webhooks.js";
 export { recordRevenue } from "./revenue.js";
@@ -46,7 +46,8 @@ export class StripeBilling implements BillingProvider {
       const portal = await this.stripe.billingPortal.sessions.create({
         customer: acct.stripe_customer_id,
         return_url: `${this.cfg.publicUrl}/billing/success`,
-        flow_data: { type: "subscription_update", subscription_update: { subscription: acct.stripe_subscription_id! } },
+        // Someone overdue pays from the portal's front page; a plan can't change until then.
+        ...(acct.status === "past_due" ? {} : { flow_data: { type: "subscription_update" as const, subscription_update: { subscription: acct.stripe_subscription_id! } } }),
       });
       return { url: portal.url };
     }
@@ -114,37 +115,6 @@ export class DemoBilling implements BillingProvider {
   }
   async meterTotal(acct: Account, start: Date, end: Date) {
     return (this.db.prepare("SELECT COALESCE(SUM(calls), 0) AS n FROM demo_meter_events WHERE account_id = ? AND cancelled_at IS NULL AND used_at >= ? AND used_at < ?").get(acct.id, start.toISOString(), end.toISOString()) as { n: number }).n;
-  }
-
-  /** Build the events Stripe would send for a completed subscription checkout. */
-  completedCheckoutEvents(sessionId: string): Stripe.Event[] {
-    const s = this.db.prepare("SELECT * FROM checkout_sessions WHERE id = ?").get(sessionId) as
-      | { id: string; account_id: string; plan: PlanId }
-      | undefined;
-    if (!s) throw new Error("unknown checkout session");
-    const customer = `cus_demo_${s.account_id.slice(5)}`;
-    const subscription = `sub_demo_${s.id.slice(8)}`;
-    const amount = PLANS[s.plan].monthlyCents;
-    const created = Math.floor(Date.now() / 1000);
-    const meta = { account_id: s.account_id, plan: s.plan };
-    const ev = (type: string, object: Record<string, unknown>) =>
-      ({ id: `evt_demo_${randomUUID().replace(/-/g, "").slice(0, 20)}`, object: "event", type, created, livemode: false, data: { object } }) as unknown as Stripe.Event;
-    const end = Math.floor(addMonths(new Date(created * 1000), 1).getTime() / 1000);
-    return [
-      ev("customer.subscription.created", {
-        object: "subscription", id: subscription, customer, status: "active", metadata: meta,
-        items: { data: [{ price: { metadata: { plan: s.plan } }, current_period_start: created, current_period_end: end }] },
-      }),
-      ev("checkout.session.completed", {
-        object: "checkout.session", id: s.id, mode: "subscription", client_reference_id: s.account_id,
-        customer, subscription, currency: "aud", amount_total: amount, metadata: meta, payment_status: "paid",
-      }),
-      ev("invoice.paid", {
-        object: "invoice", id: `in_demo_${s.id.slice(8)}`, customer, currency: "aud",
-        amount_paid: amount, total_excluding_tax: exGst(amount), period_start: created,
-        parent: { type: "subscription_details", subscription_details: { subscription, metadata: meta } },
-      }),
-    ];
   }
 }
 

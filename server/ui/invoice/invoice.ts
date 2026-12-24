@@ -8,8 +8,9 @@
  * `start_trial`. That makes the upgrade a button inside the conversation.
  */
 import { App, applyDocumentTheme, applyHostStyleVariables, type McpUiHostContext } from "@modelcontextprotocol/ext-apps";
+import type { LineResult as Line } from "../../src/domain/gst.js";
+import { parseAmount, reprice, unitText } from "./lines.js";
 
-interface Line { description: string; quantity: number; unitPriceCents: number; gstFree: boolean; exclusiveCents: number; gstCents: number; inclusiveCents: number }
 interface Invoice {
   title: string; number: string; issueDate: string; dueDate: string;
   seller: { name: string; abnFormatted: string; email?: string };
@@ -18,7 +19,7 @@ interface Invoice {
   notes?: string; compliance: { ok: boolean; issues: string[] }; watermark?: string;
 }
 interface Result { invoiceId: string; invoice: Invoice; plan: string; canFinalize: boolean; upgradeUrl?: string | null; trialAvailable?: boolean; finalized?: boolean }
-interface Upgrade { upgradeRequired: true; requiredPlan: string; priceAudInclGst: number; trialAvailable: boolean; trialDays: number; upgradeUrl: string }
+interface Upgrade { upgradeRequired: true; reason: string; requiredPlan: string; priceAudInclGst: number; trialAvailable: boolean; trialDays: number; upgradeUrl: string }
 
 const root = document.getElementById("root")!;
 const aud = (c: number) =>
@@ -34,18 +35,12 @@ function applyContext(ctx?: McpUiHostContext) {
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
 }
 
-/** Same rounding as the server: per line, to the cent, GST = 10% or 1/11th of inclusive. */
-function reprice(l: Line, priceIncludesGst: boolean): Line {
-  const gross = Math.round(l.unitPriceCents * l.quantity);
-  if (l.gstFree) return { ...l, exclusiveCents: gross, gstCents: 0, inclusiveCents: gross };
-  if (priceIncludesGst) { const g = Math.round(gross / 11); return { ...l, exclusiveCents: gross - g, gstCents: g, inclusiveCents: gross }; }
-  const g = Math.round(gross * 0.1);
-  return { ...l, exclusiveCents: gross, gstCents: g, inclusiveCents: gross + g };
-}
+/** The part in brackets is for the model. */
+const textOf = (res: { content?: unknown[] }, otherwise: string) => ((res.content?.[0] as any)?.text ?? otherwise).replace(/\s*\(Assistant:.*$/s, "") as string;
 
 function render() {
   const r = state.result;
-  if (!r) { root.innerHTML = `<p class="muted">Waiting for invoice data…</p>`; return; }
+  if (!r) { root.innerHTML = state.upgrade ? upsell(state.upgrade) : `<p class="muted">${esc(state.status || "Waiting for invoice data…")}</p>`; wire(); return; }
   const inv = r.invoice;
   const t = inv.lines.reduce((a, l) => ({ ex: a.ex + l.exclusiveCents, gst: a.gst + l.gstCents, inc: a.inc + l.inclusiveCents }), { ex: 0, gst: 0, inc: 0 });
   const editable = !r.finalized;
@@ -66,7 +61,7 @@ function render() {
         ${inv.lines.map((l, i) => `<tr>
           <td>${esc(l.description)} ${l.gstFree ? `<span class="tag">GST-free</span>` : ""}</td>
           <td class="r" style="width:70px">${editable ? `<input class="r num" data-i="${i}" data-k="quantity" type="text" inputmode="numeric" value="${l.quantity}" aria-label="Quantity, line ${i + 1}">` : l.quantity}</td>
-          <td class="r" style="width:120px">${editable ? `<input class="r num" data-i="${i}" data-k="unitPrice" type="text" inputmode="decimal" value="${(l.unitPriceCents / 100).toFixed(2)}" aria-label="Unit price, line ${i + 1}">` : aud(l.unitPriceCents)}</td>
+          <td class="r" style="width:120px">${editable ? `<input class="r num" data-i="${i}" data-k="unitPrice" type="text" inputmode="decimal" value="${unitText(l.unitPrice)}" aria-label="Unit price, line ${i + 1}">` : `A$${unitText(l.unitPrice)}`}</td>
           <td class="r num hide">${aud(l.gstCents)}</td>
           <td class="r num">${aud(l.inclusiveCents)}</td></tr>`).join("")}
       </tbody>
@@ -85,6 +80,10 @@ function render() {
     ${r.finalized ? `<span class="status done">Finalised as ${esc(inv.number)}</span>` : state.upgrade ? "" : `<button id="finalize" ${state.busy ? "disabled" : ""}>${state.dirty ? "Save and finalise" : "Finalise invoice"}</button>`}
     <span class="status">${esc(state.status)}</span>
   </div>`;
+  wire();
+}
+
+function wire() {
   root.querySelectorAll<HTMLInputElement>("input[data-i]").forEach((el) => el.addEventListener("change", onEdit));
   root.querySelector("#finalize")?.addEventListener("click", finalize);
   root.querySelector("#trial")?.addEventListener("click", startTrial);
@@ -92,10 +91,11 @@ function render() {
 }
 
 function upsell(u: Upgrade) {
+  const name = u.requiredPlan === "business" ? "Business" : "Pro";
   return `<div class="upsell" role="status">
-    <p><b>Finalising is a Pro feature.</b> ${u.trialAvailable ? `Try Pro free for ${u.trialDays} days, no card needed.` : `Pro is ${aud(u.priceAudInclGst * 100)}/month incl. GST.`}</p>
+    <p><b>${u.reason === "quota" ? "You've used this month's calls." : `Finalising is a ${name} feature.`}</b> ${u.trialAvailable ? `Try Pro free for ${u.trialDays} days, no card needed.` : `${name} is ${aud(u.priceAudInclGst * 100)}/month incl. GST.`}</p>
     ${u.trialAvailable ? `<button id="trial">Start free trial</button>` : ""}
-    <button id="upgrade" class="${u.trialAvailable ? "ghost" : ""}">Upgrade to Pro</button>
+    <button id="upgrade" class="${u.trialAvailable ? "ghost" : ""}">Upgrade to ${name}</button>
   </div>`;
 }
 
@@ -104,11 +104,14 @@ function onEdit(e: Event) {
   const r = state.result!;
   const i = Number(el.dataset.i);
   // text inputs (not type=number) so the browser never re-formats 42.00 as "42,00"
-  const v = Math.max(0, Number(el.value.replace(",", ".")) || 0);
-  const line = { ...r.invoice.lines[i] };
-  if (el.dataset.k === "quantity") line.quantity = v; else line.unitPriceCents = Math.round(v * 100);
-  const incl = !!state.input?.lines?.[i]?.priceIncludesGst;
-  r.invoice.lines[i] = reprice(line, incl);
+  const v = parseAmount(el.value), quantity = el.dataset.k === "quantity";
+  if (v === null || (quantity && v === 0)) {
+    state.status = quantity ? "Quantity must be a number above 0." : "Enter the price as a number.";
+    render(); // puts the last good value back
+    return;
+  }
+  state.status = "";
+  r.invoice.lines[i] = reprice(r.invoice.lines[i], quantity ? { quantity: v } : { unitPrice: v }, !!state.input?.lines?.[i]?.priceIncludesGst);
   state.dirty = true;
   render();
 }
@@ -117,7 +120,7 @@ async function call(name: string, args: Record<string, unknown>) {
   const res = await app.callServerTool({ name, arguments: args });
   const sc = res.structuredContent as any;
   if (sc?.upgradeRequired) { state.upgrade = sc as Upgrade; return null; }
-  if (res.isError) throw new Error((res.content?.[0] as any)?.text ?? "Tool failed");
+  if (res.isError || sc?.blocked) throw new Error(textOf(res, "Tool failed"));
   return sc;
 }
 
@@ -128,7 +131,7 @@ async function finalize() {
     let id = state.result.invoiceId;
     if (state.dirty && state.input) {
       // Re-create from the edited lines so the server re-runs every check.
-      const lines = state.result.invoice.lines.map((l, i) => ({ ...state.input!.lines[i], quantity: l.quantity, unitPrice: l.unitPriceCents / 100 }));
+      const lines = state.result.invoice.lines.map((l, i) => ({ ...state.input!.lines[i], quantity: l.quantity, unitPrice: l.unitPrice }));
       const created = await call("create_invoice", { ...state.input, lines });
       if (!created) return;
       state.input = { ...state.input, lines };
@@ -151,10 +154,13 @@ async function finalize() {
 async function startTrial() {
   state.busy = true; state.status = "Starting trial…"; render();
   try {
-    await app.callServerTool({ name: "start_trial", arguments: {} });
+    const res = await app.callServerTool({ name: "start_trial", arguments: {} });
     state.upgrade = undefined;
     state.busy = false;
     await finalize();
+    // Refused, and finalising still needs a plan: say why the trial didn't start.
+    const still = state.upgrade as Upgrade | undefined;
+    if (still && !(res.structuredContent as any)?.started) { still.trialAvailable = false; state.status = textOf(res, ""); render(); }
   } catch (err) {
     state.status = (err as Error).message; state.busy = false; render();
   }
@@ -169,7 +175,10 @@ app.ontoolresult = (p) => {
     // offer appears only when the user actually reaches for the paid feature.
     state.result = sc as Result;
     render();
+    return;
   }
+  state.status = textOf(p, "The invoice could not be created.");
+  render();
 };
 app.onhostcontextchanged = (ctx) => applyContext(ctx);
 

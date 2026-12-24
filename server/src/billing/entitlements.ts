@@ -5,6 +5,7 @@ import { accountNow, callsUsed, effectivePlan, getAccount, hasFunnelEvent, track
 import type { DB } from "../db.js";
 import { traceDecision } from "../console/requests.js";
 import { fmtAud } from "../domain/gst.js";
+import { resellerOf } from "../partners/partners.js";
 
 /** An exception to the price book for one account. */
 export interface Rule {
@@ -107,10 +108,13 @@ export function decideWith(access: Access, feature: Feature, used: number, trial
   return { ...base, overage: true, paidBy: "overage", billable: true };
 }
 
+/** A trial is for someone without a plan. An overdue customer has one, and a payment to make. */
+export const trialOpen = (acct: Pick<Account, "status">, access: Access, trialUsed: boolean) => !trialUsed && access.plan === "free" && acct.status !== "past_due";
+
 /** Pure entitlement decision: no I/O. */
 export function decide(acct: Account, feature: Feature, used: number, trialUsed: boolean, now = accountNow(acct), rules: Rule[] = []): Decision {
   const access = resolveAccess(acct, rules, now);
-  return decideWith(access, feature, used, !trialUsed && access.plan === "free");
+  return decideWith(access, feature, used, trialOpen(acct, access, trialUsed));
 }
 
 export function rulesFor(db: DB, accountId: string): Rule[] {
@@ -179,7 +183,10 @@ export function upgradeResult(ctx: MeterContext, d: Extract<Decision, { allowed:
     d.reason === "quota"
       ? `You've used all ${PLANS[d.plan].includedCalls.toLocaleString("en-AU")} ${d.plan === "free" ? "free" : "trial"} tool calls this month.`
       : `${FEATURE_LABEL[feature]} is part of the ${target.name} plan.`;
-  const offer = d.trialAvailable
+  const seller = resellerOf(ctx.db, ctx.account);
+  const offer = seller
+    ? `Ask ${seller} to move you to ${target.name}.`
+    : d.trialAvailable
     ? `Start a free ${TRIAL_DAYS}-day ${PLANS.pro.name} trial right now with the \`start_trial\` tool (no card needed), or subscribe to ${target.name} for ${fmtAud(target.monthlyCents)}/month incl. GST: ${link}`
     : `Upgrade to ${target.name} for ${fmtAud(target.monthlyCents)}/month incl. GST: ${link}`;
   trackFunnel(ctx.db, ctx.account.id, "upgrade_prompt", { feature, reason: d.reason }, accountNow(ctx.account).toISOString());
@@ -241,8 +248,8 @@ export async function metered(
     const billable = d.billable && !account.test_clock ? 1 : 0;
     // reported = 2 keeps a call that is still running out of the billing batches.
     const row = db
-      .prepare("INSERT INTO usage_events (account_id, tool, outcome, billable, reported, rule_id, created_at) VALUES (?, ?, 'ok', ?, 2, ?, ?)")
-      .run(account.id, tool, billable, d.ruleId ?? null, ts);
+      .prepare("INSERT INTO usage_events (account_id, tool, outcome, billable, reported, rule_id, paid_by, created_at) VALUES (?, ?, 'ok', ?, 2, ?, ?, ?)")
+      .run(account.id, tool, billable, d.ruleId ?? null, d.paidBy, ts);
     return { eventId: Number(row.lastInsertRowid), ts };
   })();
   if ("denied" in claim) return upgradeResult(ctx, claim.denied, feature);

@@ -7,7 +7,7 @@ export const Icon = ({ name }: { name: IconName }) => <svg className="i" viewBox
 export type Tone = "good" | "bad" | "warn" | "accent" | "";
 export const Pill = ({ tone = "", icon, children }: { tone?: Tone; icon?: IconName; children: ReactNode }) => <span className={`pill ${tone}`}>{icon && <Icon name={icon} />}{children}</span>;
 export const Tile = ({ tone = "", icon }: { tone?: Tone; icon: IconName }) => <span className={`tile ${tone}`}><Icon name={icon} /></span>;
-export const initials = (name: string) => name.split(/[\s@.]+/).filter((w) => /^[a-z0-9]/i.test(w)).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
+export const initials = (name: string) => name.split(/[\s@.]+/).filter((w) => /^[\p{L}\p{N}]/u.test(w)).slice(0, 2).map((w) => [...w][0].toUpperCase()).join("");
 
 export function Card({ title, icon, end, flush, className = "", children }: { title?: ReactNode; icon?: IconName; end?: ReactNode; flush?: boolean; className?: string; children: ReactNode }) {
   return (
@@ -164,6 +164,7 @@ export function smooth(p: [number, number][]) {
 /** A small trend without axes. */
 export function Spark({ values, color = "var(--c1)" }: { values: number[]; color?: string }) {
   const id = useId(), W = 92, H = 34, max = Math.max(1, ...values);
+  if (values.length < 2) return <svg className="spark" width={W} height={H} aria-hidden="true" />;
   const line = smooth(values.map((v, i) => [(i / Math.max(1, values.length - 1)) * W, H - 2 - (v / max) * (H - 6)]));
   return <svg className="spark" width={W} height={H} viewBox={`0 0 ${W} ${H}`} aria-hidden="true"><defs><linearGradient id={id} x1="0" y1="0" x2="0" y2="1"><stop stopColor={color} stopOpacity=".28" /><stop offset="1" stopColor={color} stopOpacity="0" /></linearGradient></defs><path d={`${line}L${W},${H}L0,${H}Z`} fill={`url(#${id})`} /><path d={line} fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" /></svg>;
 }

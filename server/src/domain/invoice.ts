@@ -31,6 +31,13 @@ const addDays = (iso: string, days: number) => {
   return d.toISOString().slice(0, 10);
 };
 
+const ZONE: Record<string, string> = { AU: "Australia/Sydney", NZ: "Pacific/Auckland", GB: "Europe/London" };
+/** Today where the seller is. In Sydney a morning is still yesterday in UTC. */
+export const localDate = (region: string, at = new Date()) => {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-AU", { timeZone: ZONE[region] ?? ZONE.AU, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(at).map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day}`;
+};
+
 /**
  * Build an invoice and check it against the ATO's tax-invoice requirements:
  * the words "Tax invoice", the seller's identity and ABN, the issue date, a
@@ -38,13 +45,14 @@ const addDays = (iso: string, days: number) => {
  * when the total is A$1,000 or more.
  */
 export function buildInvoice(input: InvoiceInput, number: string): Invoice {
-  const issueDate = input.issueDate ?? new Date().toISOString().slice(0, 10);
+  const issueDate = input.issueDate ?? localDate("AU");
   const lines = input.lines.map(priceLine);
   const t = totals(lines);
   const issues: string[] = [];
 
   const sellerAbn = lookupAbn(input.seller.abn);
   let gstRegistered: boolean | null = null;
+  if (!input.seller.name.trim()) issues.push("Seller name is missing.");
   if (!sellerAbn.valid) issues.push(`Seller ABN is invalid: ${sellerAbn.reason}`);
   else if (sellerAbn.found) {
     gstRegistered = sellerAbn.record.gstRegistered;

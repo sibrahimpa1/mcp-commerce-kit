@@ -106,8 +106,10 @@ export function consoleRouter(cfg: Config, db: DB, billing: BillingProvider): Ro
     const where: string[] = [], p: unknown[] = [];
     const add = (sql: string, v: unknown) => { if (v !== undefined && v !== "") { where.push(sql); p.push(v); } };
     add("q.account_id = ?", q.account); add("q.outcome = ?", q.outcome); add("q.tool = ?", q.tool); add("q.id > ?", q.after); add("q.id < ?", q.before);
-    const rows = db.prepare(`SELECT ${COLS} ${FROM} ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY q.id DESC LIMIT 100`).all(...p);
-    if (q.after !== undefined) return { rows };
+    const list = (order: "ASC" | "DESC") => db.prepare(`SELECT ${COLS} ${FROM} ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY q.id ${order} LIMIT 100`).all(...p);
+    // Catching up starts at the oldest missed row, so a busy moment never leaves a gap in the list.
+    if (q.after !== undefined) return { rows: list("ASC").reverse() };
+    const rows = list("DESC");
     const since = new Date(Date.now() - 86_400_000).toISOString();
     return {
       rows,
@@ -167,7 +169,8 @@ export function consoleRouter(cfg: Config, db: DB, billing: BillingProvider): Ro
   const DCOLS = "d.id, d.event_id AS eventId, d.type, d.account_id AS accountId, a.business_name AS business, a.email, d.event_created AS created, d.received_at AS at, d.source, d.outcome, d.detail, d.replay_of AS replayOf";
   r.get("/api/console/deliveries", act((req) => {
     const q = z.object({ outcome: z.enum(["applied", "duplicate", "ignored", "stale", "unmatched", "rejected", "failed"]).optional(), after: z.coerce.number().int().optional(), before: z.coerce.number().int().optional() }).parse(req.query);
-    const rows = db.prepare(`SELECT ${DCOLS} FROM webhook_deliveries d LEFT JOIN accounts a ON a.id = d.account_id WHERE (?1 IS NULL OR d.outcome = ?1) AND d.id > ?2 AND d.id < ?3 ORDER BY d.id DESC LIMIT 100`).all(q.outcome ?? null, q.after ?? 0, q.before ?? Number.MAX_SAFE_INTEGER);
+    const rows = db.prepare(`SELECT ${DCOLS} FROM webhook_deliveries d LEFT JOIN accounts a ON a.id = d.account_id WHERE (?1 IS NULL OR d.outcome = ?1) AND d.id > ?2 AND d.id < ?3 ORDER BY d.id ${q.after === undefined ? "DESC" : "ASC"} LIMIT 100`).all(q.outcome ?? null, q.after ?? 0, q.before ?? Number.MAX_SAFE_INTEGER);
+    if (q.after !== undefined) rows.reverse(); // see above
     return { rows, counts: db.prepare("SELECT outcome, COUNT(*) AS n FROM webhook_deliveries GROUP BY outcome").all() };
   }));
   const delivery = (did: string) => {

@@ -129,6 +129,11 @@ export function callsBetween(db: DB, accountId: string, start: Date, end: Date):
   return n;
 }
 
+/** The part of `callsBetween` that a plan at no charge paid for: allowed, counted, never invoiced. */
+export function compedBetween(db: DB, accountId: string, start: Date, end: Date): number {
+  return (db.prepare("SELECT COUNT(*) AS n FROM usage_events WHERE account_id = ? AND outcome = 'ok' AND paid_by = 'comp' AND created_at >= ? AND created_at < ?").get(accountId, start.toISOString(), end.toISOString()) as { n: number }).n;
+}
+
 /**
  * The plan whose entitlements apply right now. A trial grants Pro until it
  * ends; a failed payment keeps the paid plan during a 7-day grace period so a

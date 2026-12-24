@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Router, json, type Request } from "express";
 import { z } from "zod";
 import { nowIso, type DB } from "../db.js";
-import { createAccount, findAccountByEmail, getAccount, monthKey, setPlan, trackFunnel, type Account } from "../accounts.js";
+import { addMonths, createAccount, findAccountByEmail, getAccount, monthKey, setPlan, trackFunnel, type Account } from "../accounts.js";
 import { PLANS, PARTNER_DEFAULTS, exGst, type PlanId } from "../billing/plans.js";
 import { recordRevenue } from "../billing/stripe.js";
 import { rateLimit } from "../http.js";
@@ -64,6 +64,12 @@ export function brandFor(db: DB, acct: Pick<Account, "partner_id"> | undefined):
   return p?.model === "reseller" && p.white_label_name ? p.white_label_name : "Wattle";
 }
 
+/** The reseller that bills this account, if one does. Its clients never see our prices. */
+export function resellerOf(db: DB, acct: Pick<Account, "partner_id">): string | null {
+  if (!acct.partner_id) return null;
+  return (db.prepare("SELECT name FROM partners WHERE id = ? AND model = 'reseller'").get(acct.partner_id) as { name: string } | undefined)?.name ?? null;
+}
+
 export function partnerStatement(db: DB, partner: Partner, period: string) {
   const lines = db
     .prepare(
@@ -120,7 +126,13 @@ export function partnerRouter(cfg: Config, db: DB): Router {
     if (plan !== "free") {
       if (p.model === "reseller") {
         // Reseller pays us; the client is active immediately with no checkout step.
-        setPlan(db, acct.id, plan, "active");
+        const start = new Date();
+        const cents = Math.round(PLANS[plan].monthlyCents * (1 - p.wholesale_discount));
+        setPlan(db, acct.id, plan, "active", {
+          periodStart: start.toISOString(), periodEnd: addMonths(start, 1).toISOString(),
+          ...(cfg.demoBilling ? { customerId: `cus_demo_${acct.id.slice(5)}`, subscriptionId: `sub_demo_${randomUUID().slice(0, 12)}` } : {}),
+        });
+        db.prepare("INSERT INTO billing_invoices (account_id, kind, status, lines, total_cents, created_at) VALUES (?, 'start', 'paid', ?, ?, ?)").run(acct.id, JSON.stringify([{ label: `${PLANS[plan].name}, monthly`, cents }]), cents, start.toISOString());
         trackFunnel(db, acct.id, "converted", { plan, via: "partner_reseller" });
         recordRevenue(db, getAccount(db, acct.id)!, PLANS[plan].monthlyCents, exGst(PLANS[plan].monthlyCents), monthKey());
       }

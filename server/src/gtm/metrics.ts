@@ -1,5 +1,5 @@
 import type { DB } from "../db.js";
-import { PLANS } from "../billing/plans.js";
+import { PLANS, exGst, type PlanId } from "../billing/plans.js";
 
 /**
  * GTM read models. Everything is computed from two raw sources: funnel_events
@@ -47,7 +47,8 @@ export function overview(db: DB) {
   const month = currentMonth();
   const paying = count(db, "SELECT COUNT(*) AS n FROM accounts WHERE status = 'active' AND plan != 'free'");
   const trialing = count(db, "SELECT COUNT(*) AS n FROM accounts WHERE status = 'trialing'");
-  const mrr = count(db, "SELECT COALESCE(SUM(r.mrr_cents),0) AS n FROM revenue_months r JOIN accounts a ON a.id = r.account_id WHERE r.month = ? AND a.status = 'active'", month);
+  // From the plans people are on now. The booked months fill up as accounts renew, so on the 1st this month is nearly empty.
+  const mrr = (db.prepare("SELECT plan, COUNT(*) AS n FROM accounts WHERE status = 'active' AND plan != 'free' GROUP BY plan").all() as { plan: PlanId; n: number }[]).reduce((s, r) => s + r.n * exGst(PLANS[r.plan].monthlyCents), 0);
   const usageRev = count(db, "SELECT COALESCE(SUM(usage_cents),0) AS n FROM revenue_months WHERE month = ?", lastFullMonth());
   const f = funnel(db);
   const by = (s: string) => f.find((x) => x.stage === s)!.count;

@@ -7,13 +7,13 @@ import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from "@model
 import { z } from "zod";
 import type { Config } from "../config.js";
 import { nowIso, type DB } from "../db.js";
-import { callsUsed, getAccount, hasFunnelEvent, planSummary, startTrial, effectivePlan, type Account } from "../accounts.js";
-import { metered, maybeActivate, resolveAccess, rulesFor, signUpgradeLink, type MeterContext } from "../billing/entitlements.js";
+import { callsUsed, getAccount, hasFunnelEvent, planSummary, startTrial, type Account } from "../accounts.js";
+import { metered, maybeActivate, resolveAccess, rulesFor, signUpgradeLink, trialOpen, type MeterContext } from "../billing/entitlements.js";
 import { PLANS, TRIAL_DAYS, type PlanId } from "../billing/plans.js";
 import { brandFor } from "../partners/partners.js";
 import { lookupAbn, SYNTHETIC_REGISTER } from "../domain/abn.js";
 import { addGst, extractGst, fmtAud, dollarsToCents } from "../domain/gst.js";
-import { buildInvoice, type Invoice } from "../domain/invoice.js";
+import { buildInvoice, localDate, type Invoice } from "../domain/invoice.js";
 import { estimateBas } from "../domain/bas.js";
 
 export const INVOICE_VIEW_URI = "ui://wattle/invoice-builder.html";
@@ -144,7 +144,7 @@ export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined
         const a = getAccount(db, account.id)!;
         const access = resolveAccess(a, rulesFor(db, a.id));
         const id = `inv_${randomUUID().slice(0, 8)}`;
-        const inv: Invoice = buildInvoice(args, `DRAFT-${id.slice(4)}`);
+        const inv: Invoice = buildInvoice({ ...args, issueDate: args.issueDate ?? localDate(a.region) }, `DRAFT-${id.slice(4)}`);
         if (!access.features.invoice_unbranded.allowed) inv.watermark = `Draft · made with ${brand} Free`;
         db.prepare("INSERT INTO invoices (id, account_id, number, data, created_at) VALUES (?, ?, ?, ?, ?)").run(id, a.id, inv.number, JSON.stringify(inv), nowIso());
         maybeActivate(db, a.id);
@@ -155,8 +155,8 @@ export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined
             invoice: inv,
             plan: access.plan,
             canFinalize,
-            upgradeUrl: canFinalize ? null : `${cfg.publicUrl}/billing/upgrade?t=${signUpgradeLink(cfg.linkSecret, a.id, "pro")}`,
-            trialAvailable: !canFinalize && access.features.invoice_finalize.source.from === "none" && !hasFunnelEvent(db, a.id, "trial_started"),
+            upgradeUrl: canFinalize || access.features.invoice_finalize.source.from !== "none" ? null : `${cfg.publicUrl}/billing/upgrade?t=${signUpgradeLink(cfg.linkSecret, a.id, "pro")}`,
+            trialAvailable: !canFinalize && access.features.invoice_finalize.source.from === "none" && trialOpen(a, access, hasFunnelEvent(db, a.id, "trial_started")),
           },
           `${inv.title} ${inv.number} for ${inv.buyer.name}: ${fmtAud(inv.totals.inclusiveCents)} incl. GST ${fmtAud(inv.totals.gstCents)}. ` +
             (inv.compliance.ok ? "Meets ATO tax-invoice requirements." : `Needs attention: ${inv.compliance.issues.join(" ")}`) +
@@ -195,7 +195,7 @@ export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined
             db.prepare("UPDATE invoices SET status = 'final', number = ?, data = ? WHERE id = ?").run(inv.number, JSON.stringify(inv), invoiceId);
           })();
         }
-        return json({ invoiceId, invoice: inv, plan: effectivePlan(getAccount(db, account.id)!), canFinalize: true, finalized: true }, `Finalised as ${inv.number}.`);
+        return json({ invoiceId, invoice: inv, plan: resolveAccess(getAccount(db, account.id)!, rulesFor(db, account.id)).plan, canFinalize: true, finalized: true }, `Finalised as ${inv.number}.`);
       }),
   );
 
@@ -247,8 +247,9 @@ export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined
     },
     async () => {
       const a = getAccount(db, account.id)!;
-      const s = planSummary(a, resolveAccess(a, rulesFor(db, a.id)), callsUsed(db, a));
-      const trialAvailable = s.plan === "free" && !hasFunnelEvent(db, a.id, "trial_started");
+      const access = resolveAccess(a, rulesFor(db, a.id));
+      const s = planSummary(a, access, callsUsed(db, a));
+      const trialAvailable = trialOpen(a, access, hasFunnelEvent(db, a.id, "trial_started"));
       const text =
         `Plan: ${s.planName}${s.status === "trialing" ? ` (trial until ${s.trialEndsAt?.slice(0, 10)})` : ""}. ` +
         `${s.callsUsed} of ${s.callsIncluded.toLocaleString("en-AU")} ${s.hardCap ? "" : "included "}calls used, resets ${s.resetsAt.slice(0, 10)}.` +
@@ -268,7 +269,9 @@ export function buildMcpServer(cfg: Config, db: DB, account: Account | undefined
     async () => {
       const a = getAccount(db, account.id)!;
       if (hasFunnelEvent(db, a.id, "trial_started")) return json({ started: false }, "This account has already used its free trial.");
-      if (effectivePlan(a) !== "free") return json({ started: false }, `Already on ${PLANS[effectivePlan(a)].name}.`);
+      const { plan } = resolveAccess(a, rulesFor(db, a.id));
+      if (plan !== "free") return json({ started: false }, `Already on ${PLANS[plan].name}.`);
+      if (a.status === "past_due") return json({ started: false }, `A ${PLANS[a.plan].name} payment is overdue. Pay it with upgrade_plan and the plan carries on.`);
       const t = startTrial(db, a.id);
       return json({ started: true, trialEndsAt: t.trial_ends_at }, `Pro trial started. It runs until ${t.trial_ends_at!.slice(0, 10)}. No card needed. Pro tools work now.`);
     },
