@@ -42,7 +42,7 @@ export default function Requests({ view, id, meta }: { view: "requests" | "webho
   const [compose, setCompose] = useState(false);
   const pokes = useRef<() => void>(() => {});
   return (
-    <div className={`split wide-list ${picked ? "has-detail" : ""}`}>
+    <div className={`split ${picked ? "has-detail" : ""}`}>
       <section className="list" aria-label={view === "requests" ? "Requests" : "Webhook deliveries"}>
         <div className="list-head inline">
           <h1 className="sr">Requests</h1>

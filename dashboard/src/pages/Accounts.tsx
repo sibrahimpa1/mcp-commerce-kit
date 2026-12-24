@@ -47,7 +47,7 @@ export default function Accounts({ id, meta }: { id?: string; meta: Meta }) {
   const options: [Filter, string][] = [["attention", "Needs attention"], ["all", "All"], ["active", "Active"], ["trialing", "Trial"], ["past_due", "Overdue"], ["canceled", "Cancelled"], ["free", "Free"]];
 
   return (
-    <div className={`split ${id ? "has-detail" : ""}`}>
+    <div className={`split tray ${id ? "has-detail" : ""}`}>
       <section className="list" aria-label="Accounts">
         <div className="list-head">
           <h1>Accounts</h1>

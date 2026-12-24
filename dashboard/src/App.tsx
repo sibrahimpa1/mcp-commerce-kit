@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Activity, Gauge, Settings as Cog, Tag, TrendingUp, Users } from "lucide-react";
 import { api, useApi, type Meta } from "./api";
 import { Failed, Field, Menu, ToastProvider, useRoute } from "./components/ui";
 import Accounts from "./pages/Accounts";
@@ -10,12 +9,12 @@ import Growth from "./pages/Growth";
 import Settings, { type Theme } from "./pages/Settings";
 
 const NAV = [
-  { id: "accounts", label: "Accounts", icon: Users },
-  { id: "requests", label: "Requests", icon: Activity },
-  { id: "metering", label: "Metering", icon: Gauge },
-  { id: "pricing", label: "Pricing", icon: Tag },
-  { id: "growth", label: "Growth", icon: TrendingUp },
-  { id: "settings", label: "Settings", icon: Cog },
+  { id: "accounts", label: "Accounts" },
+  { id: "requests", label: "Requests" },
+  { id: "metering", label: "Metering" },
+  { id: "pricing", label: "Pricing" },
+  { id: "growth", label: "Growth" },
+  { id: "settings", label: "Settings" },
 ] as const;
 /** Addresses from the previous version keep working. */
 const MOVED: Record<string, string> = { overview: "growth", channels: "growth", usage: "metering", simulator: "pricing", connect: "settings" };
@@ -48,9 +47,9 @@ export default function App() {
     <ToastProvider>
       <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById("main")?.focus(); }}>Skip to content</a>
       <div className="shell">
-        <nav className="rail" aria-label="Main">
-          <a className="brand" href="#accounts" aria-label="Wattle, accounts"><img src="/favicon.svg" alt="" width={32} height={32} /></a>
-          {NAV.map((n) => <a key={n.id} href={`#${n.id}`} aria-current={n.id === page ? "page" : undefined}><n.icon size={20} strokeWidth={1.75} aria-hidden /><span>{n.label}</span></a>)}
+        <nav className="band" aria-label="Main">
+          <a className="brand" href="#accounts" aria-label="Wattle, accounts"><img src="/favicon.svg" alt="" width={28} height={28} />Wattle</a>
+          {NAV.map((n) => <a key={n.id} className="tab" href={`#${n.id}`} aria-current={n.id === page ? "page" : undefined}>{n.label}</a>)}
           {meta.data?.billing === "demo" && <Menu label="Demo"><p>Synthetic data</p><a href="https://github.com/sibrahimpa1/mcp-commerce-kit" target="_blank" rel="noreferrer">Source on GitHub</a></Menu>}
         </nav>
         <main id="main" tabIndex={-1}>

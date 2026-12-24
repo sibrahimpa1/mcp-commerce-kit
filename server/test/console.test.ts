@@ -382,3 +382,10 @@ describe("demo data", () => {
 it("disarms spreadsheet formulas in exports", () => {
   expect(csvRow(["=1+1", "-5", -5, 'a "b", c', "@x"])).toBe(`'=1+1,-5,-5,"a ""b"", c",'@x`);
 });
+
+it("declines the optional server-push stream the way the MCP transport asks for", async () => {
+  // Stateless server: nothing to push. Clients try GET once, read 405 as "no stream" and carry on with POST.
+  const { token } = await account("stream@x.example");
+  const res = await fetch(`${s.url}/mcp`, { headers: { accept: "text/event-stream", authorization: `Bearer ${token}` } });
+  expect([res.status, res.headers.get("allow")]).toEqual([405, "POST"]);
+});

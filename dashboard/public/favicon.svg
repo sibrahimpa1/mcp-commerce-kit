@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Wattle">
-  <rect width="128" height="128" rx="28" fill="#12372a"/>
-  <g fill="#f2c443">
+  <rect width="128" height="128" rx="16" fill="#0f2a94"/>
+  <g fill="#ffd02e">
     <circle cx="64" cy="40" r="15"/><circle cx="40" cy="62" r="13"/><circle cx="88" cy="62" r="13"/>
     <circle cx="52" cy="88" r="11"/><circle cx="78" cy="88" r="11"/>
   </g>
-  <g fill="#e2a72e"><circle cx="64" cy="40" r="6"/><circle cx="40" cy="62" r="5"/><circle cx="88" cy="62" r="5"/></g>
-  <path d="M64 56 L64 108 M64 76 L44 66 M64 76 L84 66 M64 94 L54 90 M64 94 L74 90" stroke="#bfe0c6" stroke-width="3" stroke-linecap="round" fill="none"/>
+  <g fill="#d99a00"><circle cx="64" cy="40" r="6"/><circle cx="40" cy="62" r="5"/><circle cx="88" cy="62" r="5"/></g>
+  <path d="M64 56 L64 108 M64 76 L44 66 M64 76 L84 66 M64 94 L54 90 M64 94 L74 90" stroke="#c8d8ff" stroke-width="3" stroke-linecap="round" fill="none"/>
 </svg>

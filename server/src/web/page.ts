@@ -8,17 +8,17 @@ export function page(title: string, body: string, opts: { brand?: string } = {})
 <html lang="en-AU"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)} · ${brand}</title>
 <style>
-:root{--bg:#eef2ee;--card:#fff;--ink:#14241b;--muted:#55645b;--line:#cfd8d1;--brand:#f0b429;--brand-ink:#14241b;--mark:#12372a;--warn:#9a3412}
-@media (prefers-color-scheme:dark){:root{--bg:#0e1712;--card:#16211b;--ink:#e6eee8;--muted:#9fb0a5;--line:#2d3b33;--mark:#e6eee8;--warn:#f0a38a}}
+:root{--bg:#dce8f7;--card:#fff;--ink:#101b3d;--muted:#4b5a80;--line:#c9d7ec;--field:#fff;--edge:#7389b8;--band:#1c40c8;--brand:#1c40c8;--brand-ink:#fff;--mark:#1c40c8;--warn:#b3202a}
+@media (prefers-color-scheme:dark){:root{--bg:#0c1430;--card:#131d40;--ink:#e7edfb;--muted:#a5b2d4;--line:#2b3966;--field:#0c1430;--edge:#6b7db0;--band:#2145c9;--brand:#9dbbff;--brand-ink:#0c1430;--mark:#9dbbff;--warn:#ff9d9d}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
 .wrap{max-width:440px;margin:6vh auto;padding:0 16px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:28px}
-.logo{font-weight:700;font-size:15px;color:var(--mark);margin-bottom:20px}
+.card{background:var(--card);border-radius:6px;padding:0 28px 28px;overflow:hidden}
+.logo{font-weight:600;font-size:16px;background:var(--band);color:#fff;margin:0 -28px 24px;padding:12px 28px}
 .dest{font-size:13px}
 h1{font-size:21px;margin:0 0 6px}p{margin:8px 0;color:var(--muted)}
 label{display:block;font-size:13px;font-weight:600;margin:14px 0 6px}
-input,select{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--ink);font:inherit}
-button,.btn{display:block;width:100%;margin-top:18px;padding:11px;border:0;border-radius:4px;background:var(--brand);color:var(--brand-ink);font:600 15px/1 inherit;text-align:center;text-decoration:none;cursor:pointer}
+input,select{width:100%;padding:10px 12px;border:1px solid var(--edge);border-radius:3px;background:var(--field);color:var(--ink);font:inherit}
+button,.btn{display:block;width:100%;margin-top:18px;padding:11px;border:0;border-radius:3px;background:var(--brand);color:var(--brand-ink);font:600 15px/1 inherit;text-align:center;text-decoration:none;cursor:pointer}
 .ghost{background:transparent;color:var(--muted);border:1px solid var(--line)}
 table{width:100%;border-collapse:collapse;margin:14px 0}td{padding:7px 0;border-bottom:1px solid var(--line)}td:last-child{text-align:right;font-variant-numeric:tabular-nums}
 tr.total td{font-weight:700;border-bottom:0}

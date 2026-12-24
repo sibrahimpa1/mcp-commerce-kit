@@ -2,7 +2,7 @@ import { useMemo, useRef, type KeyboardEvent, type PointerEvent } from "react";
 import { DAY, FEATURE, PLAN, aud, day, int, type Detail, type Rule, type Status, type PlanId } from "../api";
 import { useWidth } from "../components/ui";
 
-const LANE = { plan: 30, calls: 40, rule: 18, gap: 10, axis: 22, bill: 22 };
+const LANE = { plan: 36, calls: 56, rule: 20, gap: 10, axis: 22, bill: 22 };
 const tone = (status: Status, plan: PlanId) => (status === "past_due" ? "due" : status === "trialing" ? "trial" : status === "canceled" ? "gone" : plan);
 const word = (status: Status, plan: PlanId) => (status === "past_due" ? `${PLAN[plan]}, overdue` : status === "trialing" ? "Pro trial" : status === "canceled" ? "Cancelled" : PLAN[plan]);
 export const ruleText = (r: Rule) => (r.kind === "calls" ? `${int(r.amount! - (r.used ?? 0))} of ${int(r.amount!)} extra calls left` : r.kind === "plan" ? `${PLAN[r.plan!]} at no charge` : `${r.kind === "block" ? "No" : "Allow"} ${FEATURE[r.feature!].replace(/^(?!GST|ABN|BAS)./, (c) => c.toLowerCase())}`);
@@ -74,7 +74,7 @@ export function Track({ d, at, onMove }: { d: Detail; at: number; onMove: (t: nu
               <g key={i} className={`plan ${tone(s.status, s.plan)} ${s.future ? "next" : ""}`}>
                 <title>{`${text}, ${day(s.a)} to ${day(s.b)}`}</title>
                 <rect x={x(s.a)} y={yPlan} width={width} height={LANE.plan} />
-                {width > text.length * 7 + 12 && <text x={x(s.a) + 8} y={yPlan + 19}>{text}</text>}
+                {width > text.length * 7 + 12 && <text x={x(s.a) + 8} y={yPlan + 22}>{text}</text>}
               </g>
             );
           })}
@@ -114,7 +114,7 @@ export function Track({ d, at, onMove }: { d: Detail; at: number; onMove: (t: nu
               <g key={r.id} className={`rule ${r.kind === "block" ? "block" : ""}`}>
                 <title>{`${text}. ${r.reason}`}</title>
                 <rect x={x(a)} y={y} width={Math.max(2, x(b) - x(a))} height={LANE.rule} />
-                <text x={inside ? x(a) + 8 : before ? x(a) - 6 : x(b) + 6} y={y + 13} textAnchor={before ? "end" : "start"} className={inside ? "in" : ""}>{text}</text>
+                <text x={inside ? x(a) + 8 : before ? x(a) - 6 : x(b) + 6} y={y + 14} textAnchor={before ? "end" : "start"} className={inside ? "in" : ""}>{text}</text>
               </g>
             );
           })}
