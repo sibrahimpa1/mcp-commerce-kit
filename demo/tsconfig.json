@@ -1,0 +1,9 @@
+{
+  "compilerOptions": {
+    "target": "ES2022", "lib": ["ES2023", "DOM", "DOM.Iterable"], "module": "ESNext", "moduleResolution": "Bundler",
+    "jsx": "react-jsx", "strict": true, "noEmit": true, "skipLibCheck": true, "isolatedModules": true, "allowImportingTsExtensions": true,
+    "types": ["node"],
+    "paths": { "react": ["../dashboard/node_modules/@types/react"], "react/*": ["../dashboard/node_modules/@types/react/*"], "react-dom/*": ["../dashboard/node_modules/@types/react-dom/*"] }
+  },
+  "include": ["src", "test", "vite.config.ts"]
+}

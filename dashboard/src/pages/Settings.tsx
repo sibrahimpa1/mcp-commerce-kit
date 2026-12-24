@@ -1,10 +1,13 @@
 import { useState, type FormEvent } from "react";
 import { FEATURE, PLAN, api, aud, int, type Feature, type Meta } from "../api";
-import { Copy, Field, Segmented, useToast } from "../components/ui";
+import { Copy, Field, Segmented, go, useToast } from "../components/ui";
+import type { DemoParts } from "../App";
 
 export type Theme = "system" | "light" | "dark";
 
-export default function Settings({ meta, theme, setTheme, signOut }: { meta: Meta; theme: Theme; setTheme: (t: Theme) => void; signOut: () => void }) {
+const CLIENT = `{"email":"owner@client.example","businessName":"Client Pty Ltd","plan":"pro"}`;
+
+export default function Settings({ meta, theme, setTheme, signOut, demo }: { meta: Meta; theme: Theme; setTheme: (t: Theme) => void; signOut: () => void; demo?: DemoParts }) {
   const [key, setKey] = useState<string>();
   const [model, setModel] = useState("reseller");
   const toast = useToast();
@@ -18,7 +21,7 @@ export default function Settings({ meta, theme, setTheme, signOut }: { meta: Met
   return (
     <div className="page narrow">
       <header className="page-head"><h1>Settings</h1></header>
-      <section><div className="section-head"><h3>Connect</h3></div>
+      <section><div className="section-head"><h3>Connect</h3>{demo && <span className="dim">On your own server</span>}</div>
         <div className="field"><span>Connector URL</span><Copy text={meta.mcpUrl} /></div>
         <div className="field"><span>Claude Code</span><Copy text={`claude mcp add --transport http wattle ${meta.mcpUrl}`} /></div>
         <div className="field"><span>Plugin</span><Copy text={"/plugin marketplace add sibrahimpa1/mcp-commerce-kit\n/plugin install wattle-business-tools@wattle-tools"} /></div>
@@ -34,8 +37,8 @@ export default function Settings({ meta, theme, setTheme, signOut }: { meta: Met
       <section><div className="section-head"><h3>Partner key</h3></div>
         {key ? (
           <><div className="field"><span>Key, shown once</span><Copy text={key} /></div>
-            <div className="field"><span>Add a client</span><Copy text={`curl -X POST ${origin}/partner/v1/clients \\\n  -H "Authorization: Bearer ${key}" -H "Content-Type: application/json" \\\n  -d '{"email":"owner@client.example","businessName":"Client Pty Ltd","plan":"pro"}'`} /></div>
-            <button className="btn" onClick={() => setKey(undefined)}>Done</button></>
+            <div className="field"><span>Add a client</span><Copy text={`curl -X POST ${origin}/partner/v1/clients \\\n  -H "Authorization: Bearer ${key}" -H "Content-Type: application/json" \\\n  -d '${CLIENT}'`} /></div>
+            <div className="row" style={{ marginTop: 12 }}>{demo && <button className="btn primary" onClick={() => demo.addClient(key, CLIENT).then((id) => go("accounts", id), (x: Error) => toast({ text: x.message, bad: true }))}>Add this client</button>}<button className="btn" onClick={() => setKey(undefined)}>Done</button></div></>
         ) : (
           <form className="row" onSubmit={create}>
             <Field label="Partner"><input name="name" required maxLength={80} defaultValue="Demo Agency" autoComplete="off" /></Field>
@@ -46,7 +49,7 @@ export default function Settings({ meta, theme, setTheme, signOut }: { meta: Met
         )}
       </section>
       <section><div className="section-head"><h3>Appearance</h3></div><Segmented label="Theme" value={theme} options={[["system", "System"], ["light", "Light"], ["dark", "Dark"]]} onChange={setTheme} /></section>
-      {meta.billing === "demo" && <section><p className="none">Synthetic data. <a href="https://github.com/sibrahimpa1/mcp-commerce-kit" target="_blank" rel="noreferrer">Source on GitHub</a></p></section>}
+      {meta.billing === "demo" && <section><p className="none">Synthetic data. <a href="https://github.com/sibrahimpa1/mcp-commerce-kit" target="_blank" rel="noreferrer">Source on GitHub</a></p>{demo?.reset}</section>}
       {meta.needsKey && <section><button className="btn" onClick={signOut}>Sign out</button></section>}
     </div>
   );

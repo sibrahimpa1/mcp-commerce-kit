@@ -1,5 +1,7 @@
 # MCP Commerce Kit
 
+**[Live demo](https://sibrahimpa1.github.io/mcp-commerce-kit/)**
+
 Everything around a paid MCP server: sign-in, plans, metering, billing, partners, and the console to run it.
 
 The product it sells is **Wattle**, a remote MCP server for Australian small businesses (GST, ABN checks, tax invoices, BAS estimates) with an interactive invoice view inside the chat. It starts with one command and needs no Stripe or Claude key.
@@ -83,13 +85,15 @@ TypeScript, the MCP TypeScript SDK v2, Express, Node's built-in SQLite, Stripe, 
 - **Tokens.** Bound to this server, stored hashed, rotated on refresh. Reusing an old refresh token ends that session. Client metadata documents are fetched with private addresses blocked and DNS pinned.
 - **Console.** Changes carry the version the operator was looking at and are refused if the account moved on. Tool arguments are logged as types and lengths, for 14 days.
 
+**The live demo** is this server and console without the server: the same TypeScript runs in a web worker, on SQLite in WebAssembly, and keeps its data in your browser. [`demo/`](demo) holds only what Node, Express and Stripe's signature helpers provided. After `make install`, `make live-demo` builds it into `demo/dist` and tests it.
+
 ## Tests
 
 ```bash
 make test
 ```
 
-The end-to-end suite drives the server with the official MCP client SDK. No network or keys needed.
+The end-to-end suite drives the server with the official MCP client SDK. No network or keys needed. The demo's contract tests send the same requests to the server on Node and to the demo and compare every answer.
 
 ## Limits
 

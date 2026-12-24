@@ -1,0 +1,28 @@
+{
+  "name": "wattle-live-demo",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build:view": "npm --prefix ../server run build:ui",
+    "dev": "npm run build:view && vite",
+    "typecheck": "tsc -p tsconfig.json",
+    "build": "npm run build:view && npm run typecheck && vite build",
+    "test": "vitest run",
+    "smoke": "node test/smoke.mjs"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.5.1",
+    "sql.js": "^1.17.0"
+  },
+  "devDependencies": {
+    "@types/sql.js": "^1.4.9",
+    "@vitejs/plugin-react": "^4.7.0",
+    "typescript": "~5.9",
+    "vite": "^7.3.7",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -43,6 +43,23 @@ jobs:
       - run: npm ci
       - run: npm run build
 
+  demo:
+    name: Live demo build, contract tests, browser check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: "*/package-lock.json"
+      - run: npm --prefix server ci
+      - run: npm --prefix dashboard ci
+      - run: npm --prefix demo ci
+      - run: npm --prefix demo run build
+      - run: npm --prefix demo test
+      - run: npm --prefix demo run smoke
+
   plugin:
     name: Plugin + marketplace manifests valid JSON
     runs-on: ubuntu-latest

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { api, useApi, type Meta } from "./api";
 import { Failed, Field, Menu, ToastProvider, useRoute } from "./components/ui";
 import Accounts from "./pages/Accounts";
@@ -16,6 +16,9 @@ const NAV = [
   { id: "growth", label: "Growth" },
   { id: "settings", label: "Settings" },
 ] as const;
+/** What the live demo adds to the console. The server version passes nothing. */
+export interface DemoParts { tab: ReactNode; reset: ReactNode; addClient: (key: string, client: string) => Promise<string> }
+const ICON = `${import.meta.env.BASE_URL}favicon.svg`;
 /** Addresses from the previous version keep working. */
 const MOVED: Record<string, string> = { overview: "growth", channels: "growth", usage: "metering", simulator: "pricing", connect: "settings" };
 
@@ -31,7 +34,7 @@ function useTheme(): [Theme, (t: Theme) => void] {
   return [theme, (t) => { set(t); try { localStorage.setItem("theme", t); } catch { /* not saved */ } }];
 }
 
-export default function App() {
+export default function App({ demo }: { demo?: DemoParts }) {
   const [view, id] = useRoute();
   const [theme, setTheme] = useTheme();
   const [signedOut, setSignedOut] = useState(false);
@@ -48,9 +51,10 @@ export default function App() {
       <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById("main")?.focus(); }}>Skip to content</a>
       <div className="shell">
         <nav className="band" aria-label="Main">
-          <a className="brand" href="#accounts" aria-label="Wattle, accounts"><img src="/favicon.svg" alt="" width={28} height={28} />Wattle</a>
+          <a className="brand" href="#accounts" aria-label="Wattle, accounts"><img src={ICON} alt="" width={28} height={28} />Wattle</a>
           {NAV.map((n) => <a key={n.id} className="tab" href={`#${n.id}`} aria-current={n.id === page ? "page" : undefined}>{n.label}</a>)}
-          {meta.data?.billing === "demo" && <Menu label="Demo"><p>Synthetic data</p><a href="https://github.com/sibrahimpa1/mcp-commerce-kit" target="_blank" rel="noreferrer">Source on GitHub</a></Menu>}
+          {demo?.tab}
+          {meta.data?.billing === "demo" && <Menu label={demo ? "Demo data" : "Demo"}><p>Synthetic data</p>{demo?.reset}<a href="https://github.com/sibrahimpa1/mcp-commerce-kit" target="_blank" rel="noreferrer">Source on GitHub</a></Menu>}
         </nav>
         <main id="main" tabIndex={-1}>
           {meta.error && !meta.data ? <Failed error={meta.error} retry={meta.reload} /> : !meta.data ? null
@@ -59,7 +63,7 @@ export default function App() {
             : page === "metering" ? <Metering id={id} />
             : page === "pricing" ? <Pricing id={id} />
             : page === "growth" ? <Growth />
-            : <Settings meta={meta.data} theme={theme} setTheme={setTheme} signOut={signOut} />}
+            : <Settings meta={meta.data} theme={theme} setTheme={setTheme} signOut={signOut} demo={demo} />}
         </main>
       </div>
     </ToastProvider>
@@ -78,7 +82,7 @@ function SignIn({ onDone }: { onDone: () => void }) {
   return (
     <main className="sign-in">
       <form onSubmit={submit}>
-        <img src="/favicon.svg" alt="" width={40} height={40} /><h1>Wattle console</h1>
+        <img src={ICON} alt="" width={40} height={40} /><h1>Wattle console</h1>
         <Field label="Admin key"><input name="key" type="password" autoComplete="current-password" required autoFocus aria-invalid={!!error} aria-describedby="key-error" /></Field>
         <p id="key-error" className="bad" role="alert">{error}</p>
         <button className="btn primary wide" disabled={busy}>Sign in</button>

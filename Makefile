@@ -1,8 +1,11 @@
-.PHONY: install dev dashboard test build docker demo screenshots
+.PHONY: install dev dashboard test build docker demo screenshots live-demo
 
 install:            ## install server + dashboard dependencies
 	cd server && npm ci
 	cd dashboard && npm ci
+
+live-demo:          ## build the demo that runs without a server into demo/dist, and test it (after make install)
+	cd demo && npm ci && npm run build && npm test
 
 dev:                ## server on :8787 with the dashboard built and served
 	cd dashboard && npm run build
